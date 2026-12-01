@@ -168,6 +168,7 @@ td.e .df{font-size:11px;text-align:center;height:14px;font-weight:700}
 .plist{position:absolute;left:0;right:0;top:100%;z-index:20;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.12);max-height:320px;overflow:auto;margin-top:4px}
 .plist button{display:flex;width:100%;text-align:left;gap:8px;border:0;background:transparent;padding:10px 12px;cursor:pointer;border-bottom:1px solid var(--line)}
 .plist button:hover{background:var(--soft)}
+#count-box .plist{position:static;max-height:60vh;margin-top:6px}   /* 12/1: 재고조사 검색 목록이 카드에 잘려 1줄만 보이던 것 → 아래로 펼침 */
 .sticky-act{position:sticky;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;z-index:5}
 @media (max-width:760px){.sticky-act{bottom:62px}}
 .tabs2{display:flex;gap:6px;margin:8px 0 12px}
@@ -824,14 +825,26 @@ function downloadTemplate() {
   if (window.XLSX) { const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), '입고'); XLSX.writeFile(wb, '입고양식.xlsx'); }
   else { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + rows.map(r => r.join(',')).join('\n')], {type: 'text/csv'})); a.download = '입고양식.csv'; a.click(); }
 }
-$('recv-file').onchange = async e => {
-  const f = e.target.files[0]; if (!f) return;
+$('recv-file').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) await recvBulkFile(f); };
+(function bindBulkDrop() {   // [엑셀로 한 번에] 칸에도 끌어다 놓기
+  const dz = $('recv-bulk');
+  dz.addEventListener('dragover', e => { e.preventDefault(); });
+  dz.addEventListener('drop', async e => { e.preventDefault(); const f = [...(e.dataTransfer.files || [])][0]; if (f) await recvBulkFile(f); });
+})();
+async function recvBulkFile(f) {
   if (!window.XLSX) { toast('엑셀 읽기 도구를 못 불러왔어요. 엑셀에서 복사해서 붙여넣어 주세요', true); return; }
   const wb = XLSX.read(await f.arrayBuffer(), {type: 'array'});
+  // 12/1: 쿠팡 출하 바코드처럼 "상품 / 옵션" 엑셀이면 알아서 [글·사진으로] 이름표 읽기로 넘김
+  if (nmFromBook(wb, {title: f.name, source: '', warns: [], skipped: []})) {
+    RT = 'read'; setRT(); $('rd-text').value = ''; RD.imgs = []; addImgs([f]);
+    toast('출하 바코드 엑셀이라 이름표로 읽어요');
+    await readGo(); $('rd-out').scrollIntoView({behavior: 'smooth'});
+    return;
+  }
   const aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: 1, raw: false, defval: ''});
   $('recv-paste').value = aoa.filter(r => r.some(x => String(x).trim())).map(r => r.slice(0, 4).join('\t')).join('\n');
   toast(`${f.name} 읽음 — 미리보기를 눌러 주세요`);
-};
+}
 function recvPreview() {
   const lines = $('recv-paste').value.split(/\r?\n/).map(l => l.trim() ? l.split('\t') : null).filter(Boolean);
   if (!lines.length) { toast('붙여넣은 내용이 없어요', true); return; }
@@ -1038,38 +1051,54 @@ function guessKind(txt) {
 }
 function parseText(txt) {
   const lines = txt.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const doc = {source: '글', title: '', date: '', kind: guessKind(txt), rows: [], warns: [], skipped: []};
-  const dm = txt.match(/(?:20(\d{2})\s*[.\-\/년]\s*)?(\d{1,2})\s*[\/.월]\s*(\d{1,2})/);
-  if (dm) doc.date = `${dm[1] ? '20' + dm[1] : new Date().getFullYear()}-${pad2(dm[2])}-${pad2(dm[3])}`;
+  const doc = {source: '글', title: '', date: '', kind: guessKind(txt), rows: [], warns: [], skipped: [], txt};
+  // 날짜: 진짜 날짜만 (12/1: "250/8" 사이즈/수량을 50월 8일로 읽던 것 → 앞뒤가 숫자면 안 읽고, 월 1~12·일 1~31 만)
+  for (const dm of txt.matchAll(/(?<!\d)(?:20(\d{2})\s*[.\-\/년]\s*)?(\d{1,2})\s*[\/.월]\s*(\d{1,2})(?!\d)/g)) {
+    if (+dm[2] >= 1 && +dm[2] <= 12 && +dm[3] >= 1 && +dm[3] <= 31) { doc.date = `${dm[1] ? '20' + dm[1] : new Date().getFullYear()}-${pad2(dm[2])}-${pad2(dm[3])}`; break; }
+  }
   const names = S.inv.map(p => ({p, ks: [...new Set([compact(p.name), compact(String(p.name).replace(/\(.*?\)/g, ''))])].filter(Boolean)}));
+  // 이름표의 줄임말 (12/1: 비스크 = 킹비스크, 031중굽 = 보테가 슬리퍼 중굽 …) — 색상이 정해진 것은 그 색상
+  Object.values(NM.name).forEach(e => { const pi = e.p === '제외' ? -1 : findProd(e.p); if (pi >= 0 && compact(e.n)) names.push({p: S.inv[pi], ks: [compact(e.n)], c: e.c || ''}); });
   let cur = null, curColor = '';
+  const groups = []; let grp = null;          // "썬코리아 13개" 같은 업체 줄 → 합계 확인
   const PAIR = /(\d{3}|XXL|XL|FREE|S|M|L)\s*(?:[\/:×xX*＊=]|-(?=\s*\d))\s*(\d{1,5})(?!\d)/gi;
   const PAIR2 = /(\d{3})\s+(\d{1,5})\s*(?:개|족|켤레|ea|EA)/g;
+  const bareC = c => compact(c).replace(/\(.*?\)|[남여]/g, '');
   for (const line of lines) {
     let all = [...line.matchAll(PAIR)];
     if (!all.length) all = [...line.matchAll(PAIR2)];
-    if (!all.length) { if (!doc.title) doc.title = line.slice(0, 40); else doc.skipped.push(line); continue; }
+    if (!all.length) {
+      const gm = line.match(/^(.*?\S)\s+(\d{1,5})\s*(?:개|족|켤레)\s*$/);
+      if (gm) { grp = {name: gm[1], want: +gm[2], got: 0}; groups.push(grp); cur = null; curColor = ''; if (!doc.title) doc.title = line.slice(0, 40); continue; }
+      if (!doc.title) doc.title = line.slice(0, 40); else doc.skipped.push(line); continue;
+    }
     const head = line.slice(0, all[0].index).replace(/[,·]/g, ' ').trim(), hc = compact(head);
-    if (hc) {
+    // 이어지는 색상 줄 (12/1): 위 상품의 색상으로 시작하면 같은 상품의 다른 색상  예) "101 블랙 230/7 …" 다음 줄 "화이트 230/1 …"
+    const contColor = hc && cur && !cur.unknown && (cur.colors || []).find(c => compact(c.color) === hc || bareC(c.color) === hc);
+    if (contColor) curColor = contColor.color;
+    else if (hc) {
       let best = null;
       for (const n of names) for (const k of n.ks) {
-        if (hc.startsWith(k) && !(/\d$/.test(k) && /^\d/.test(hc.slice(k.length))) && (!best || k.length > best.k.length)) best = {p: n.p, k};
+        if (hc.startsWith(k) && !(/\d$/.test(k) && /^\d/.test(hc.slice(k.length))) && (!best || k.length > best.k.length)) best = {p: n.p, k, c: n.c};
       }
       if (best) {
         cur = best.p;
         const rest = hc.slice(best.k.length).replace(/^\(.*?\)/, '');
         const cols = (cur.colors || []).map(c => c.color).sort((a, b) => compact(b).length - compact(a).length);
         const bare = c => compact(c).replace(/[()남여]/g, '');
-        curColor = rest ? (cols.find(c => rest.includes(compact(c))) || cols.find(c => bare(c) && rest.includes(bare(c))) || rest) : (cols.length === 1 ? cols[0] : '');
+        curColor = rest ? (cols.find(c => rest.includes(compact(c))) || cols.find(c => bare(c) && rest.includes(bare(c))) || rest) : (best.c || (cols.length === 1 ? cols[0] : ''));
       } else {
         const w = head.split(/\s+/);
         cur = {name: w.length > 1 ? w.slice(0, -1).join(' ') : head, unknown: true}; curColor = w.length > 1 ? w[w.length - 1] : '';
       }
     }
     if (!cur) { doc.skipped.push(line + '  ← 상품명을 못 찾음'); continue; }
-    for (const m of all) doc.rows.push({name: norm(cur.name), color: curColor, size: m[1].toUpperCase(), qty: +m[2]});
+    for (const m of all) { doc.rows.push({name: norm(cur.name), color: curColor, size: m[1].toUpperCase(), qty: +m[2]}); if (grp) grp.got += +m[2]; }
   }
   if (!doc.title) doc.title = (lines[0] || '카톡').slice(0, 40);
+  groups.filter(g => g.got !== g.want).forEach(g => doc.warns.push(`"${g.name}" 줄에는 ${fmt(g.want)}개라고 적혀 있는데, 그 아래를 더하면 ${fmt(g.got)}개예요. 글을 확인해 주세요.`));
+  // 회사 상품에 없는 이름 → 있는 상품이면 고르게 (이름표에 기억)
+  doc.learn = [...new Set(doc.rows.filter(r => findProd(r.name) < 0).map(r => r.name))].map(n => ({need: 'p', base: n, opt: '', line: n, qty: doc.rows.filter(r => r.name === n).reduce((s, r) => s + r.qty, 0)}));
   return doc;
 }
 
@@ -1191,11 +1220,12 @@ function classify(rows) {
     if (pi < 0) { r.st = 'newp'; r.msg = '회사 상품에 없는 이름'; }
     else {
       const p = S.inv[pi]; r.name = norm(p.name);
+      const sh = NM_SHARE[r.name] && NM_SHARE[r.name][norm(r.size)]; if (sh) { r.size0 = r.size; r.size = sh; }   // 뉴오픈 255 → 250 등
       if (!r.color && (p.colors || []).length === 1) r.color = p.colors[0].color;
       const c = (p.colors || []).find(x => norm(x.color) === norm(r.color));
       if (!r.color) { r.st = 'err'; r.msg = '색상을 못 읽음'; return r; }
       if (!c) { r.st = 'newc'; r.msg = `새 색상 (지금: ${(p.colors || []).map(x => x.color).join(', ')})`; }
-      else { const z = (c.sizes || []).find(x => norm(x.size) === norm(r.size)); if (!z) { r.st = 'news'; r.msg = '새 사이즈 칸'; } else r.cur = Number(z.stock) || 0; }
+      else { const z = (c.sizes || []).find(x => norm(x.size) === norm(r.size)); if (!z) { r.st = 'news'; r.msg = '새 사이즈 칸'; } else r.cur = Number(z.stock) || 0; if (r.size0 && r.st === 'ok') r.msg = `${r.size0} 주문 → ${r.size} 칸에서`; }
     }
     const k = key(r.name, r.color, r.size);
     if (seen.has(k)) { seen.get(k).qty += r.qty; r.st = 'dup'; r.msg = '위 줄과 같은 칸 → 합침'; } else seen.set(k, r);
@@ -1210,6 +1240,8 @@ function classify(rows) {
 const NM = {line: {}, name: {}, color: {}};
 const NM_SML = {'901': {230: 'S', 235: 'M', 240: 'M', 245: 'L', 250: 'L'}, '902': {230: 'S', 235: 'M', 240: 'M', 245: 'L', 250: 'L'}};   // 매칭규칙.json mm로SML
 const NM_SHARE = {'오토바이부츠': {255: '250', 265: '260', 275: '270'}};                                                          // 매칭규칙.json 공용사이즈
+const NM_DOWN5 = {'뉴오픈': {235: '230', 245: '240', 255: '250', 265: '260', 275: '270', 285: '280'}};                             // 12/1 사용자: 뉴오픈·뉴막힘은 5단위 없음 → 5 작은 칸
+NM_DOWN5['뉴막힘'] = NM_DOWN5['털뉴주방화오픈'] = NM_DOWN5['털뉴주방화막힘'] = NM_DOWN5['뉴오픈']; Object.assign(NM_SHARE, NM_DOWN5);
 const NM_EN = {BLACK: '블랙', WHITE: '화이트', IVORY: '아이보리', GRAY: '그레이', GREY: '그레이', BEIGE: '베이지', NAVY: '네이비', BROWN: '브라운', WINE: '와인', RED: '레드', PINK: '핑크', KHAKI: '카키', GREEN: '그린', BLUE: '블루', YELLOW: '옐로우', ORANGE: '오렌지', PURPLE: '퍼플', MINT: '민트', CREAM: '크림', CAMEL: '카멜', SILVER: '실버', GOLD: '골드', CHARCOAL: '차콜'};
 function nmId(k, n) { const s = k + '#' + n; let a = 0, b = 0; for (let i = 0; i < s.length; i++) { a = (a * 31 + s.charCodeAt(i)) % 1000000007; b = (b * 131 + s.charCodeAt(i)) % 998244353; } return k + '_' + a.toString(36) + b.toString(36); }
 function nmSet(v) { NM.line = {}; NM.name = {}; NM.color = {}; Object.values(v || {}).forEach(e => { if (e && e.n && NM[e.k]) NM[e.k][e.n] = e; }); }
@@ -1298,7 +1330,12 @@ async function nmTeach(k, n, data) {
   const e = Object.assign({k, n, by: S.user.email || '', at: Date.now()}, data);
   await db.ref(`${PATH.nm}/${nmId(k, n)}`).set(e);
   NM[k][n] = e;
-  RD.docs.forEach(d => { if (d.chan) { nmBuild(d); d.rows = classify(d.rows); d.fp = docFp(d); } });
+  RD.docs.forEach(d => {
+    if (d.chan) nmBuild(d);
+    else if (d.txt != null) { const nd = parseText(d.txt); Object.assign(d, {rows: nd.rows, skipped: nd.skipped, learn: nd.learn, warns: nd.warns}); }   // 글도 다시 읽기
+    else return;
+    d.rows = classify(d.rows); d.fp = docFp(d);
+  });
   drawDocs();
 }
 function nmLearnHtml(d, di) {
@@ -1312,7 +1349,7 @@ function nmLearnHtml(d, di) {
     if (o.need === 'p') ctl = `<select data-nmv="${esc(g)}">${prodOpts}</select>`;
     else if (o.need === 'c') ctl = `<span class="muted">${esc(o.p)}</span> <select data-nmv="${esc(g)}"><option value="">색상 고르기…</option>${colOf(o.p).map(c => `<option>${esc(c.color)}</option>`).join('')}</select>`;
     else ctl = `<span class="muted">${esc(o.p)} ${esc(o.c)}</span> <select data-nmv="${esc(g)}"><option value="">사이즈 고르기…</option>${((colOf(o.p).find(c => norm(c.color) === norm(o.c)) || {}).sizes || []).map(z => `<option>${esc(z.size)}</option>`).join('')}</select>`;
-    const what = o.need === 'p' ? `<b>${esc(o.base)}</b> <span class="muted">(${o.n}줄 ${fmt(o.q)}켤레, 예: ${esc(o.opt)})</span>` : o.need === 'c' ? `<b>${esc(o.base)}</b> / 색상 "<b>${esc(o.cw || o.opt)}</b>" <span class="muted">(${o.n}줄 ${fmt(o.q)}켤레)</span>` : `<b>${esc(o.line)}</b> <span class="muted">사이즈를 못 찾음</span>`;
+    const what = o.need === 'p' ? `<b>${esc(o.base)}</b> <span class="muted">(${o.n}줄 ${fmt(o.q)}켤레${o.opt ? `, 예: ${esc(o.opt)}` : ''})</span>` : o.need === 'c' ? `<b>${esc(o.base)}</b> / 색상 "<b>${esc(o.cw || o.opt)}</b>" <span class="muted">(${o.n}줄 ${fmt(o.q)}켤레)</span>` : `<b>${esc(o.line)}</b> <span class="muted">사이즈를 못 찾음</span>`;
     return `<div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px"><div style="flex:1;min-width:220px">${what}${o.msg ? `<div class="muted">${esc(o.msg)}</div>` : ''}</div>${ctl}<button class="btn sm pri" data-nmsave="${di}|${esc(g)}">기억하기</button></div>`;
   }).join('');
   return `<div class="box" style="margin:8px 0;border-color:var(--warn)"><b>🏷️ 이름 가르치기 ${grp.size}개</b> — 한 번 가르치면 V6 가 기억해서 다음부터는 안 물어봐요 (직원 모두에게 적용).${rows}</div>`;
@@ -1426,7 +1463,7 @@ function drawDocs() {
       <div class="pad" style="padding-bottom:4px">
         ${d.warns.length ? d.warns.map(w => `<div class="warnbox">⚠ ${esc(w)}</div>`).join('') : (/^(사진|PDF|엑셀)/.test(d.source) && use.length ? '<div class="okbox">✓ 서류에 적힌 합계와 맞아요</div>' : '')}
         ${d.skipped.length ? `<div class="muted" style="font-size:12.5px">숫자를 못 찾은 줄: ${d.skipped.map(esc).join(' / ')}</div>` : ''}
-        ${newp.length ? `<div class="box" style="margin:8px 0"><b>회사 상품에 없는 이름 ${newp.length}개</b> — 이름이 틀렸으면 위 글을 고쳐서 다시 읽고, 새 상품이면 탭을 고르세요. 안 고르면 그 줄은 빼요.${newp.map(n => `<div class="row" style="margin-top:6px"><b style="min-width:120px">${esc(n)}</b><select data-rdnp="${di}|${esc(n)}"><option value="">(안 넣음)</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select></div>`).join('')}</div>` : ''}
+        ${newp.length ? `<div class="box" style="margin:8px 0"><b>회사 상품에 없는 이름 ${newp.length}개</b> — 있는 상품이면 위 <b>🏷️ 이름 가르치기</b>에서 고르세요. 정말 새 상품일 때만 여기서 탭을 고르세요. 안 고르면 그 줄은 빼요.${newp.map(n => `<div class="row" style="margin-top:6px"><b style="min-width:120px">${esc(n)}</b><select data-rdnp="${di}|${esc(n)}"><option value="">(안 넣음)</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select></div>`).join('')}</div>` : ''}
         ${(d.notes || []).map(t => `<div class="box" style="margin:6px 0;font-size:12.5px">📦 ${esc(t)}</div>`).join('')}
         ${nmLearnHtml(d, di)}
         <div class="row" style="margin:6px 0"><label class="muted">이 서류는</label><select data-rdkind="${di}"><option value="예정" ${d.kind === '예정' ? 'selected' : ''}>입고 예정 (아직 안 옴)</option><option value="입고" ${d.kind === '입고' ? 'selected' : ''}>바로 입고 (창고에 도착함)</option><option value="출고" ${d.kind === '출고' ? 'selected' : ''}>출고 (쿠팡 로켓그로스 등, 재고에서 뺌)</option></select>
