@@ -1278,14 +1278,21 @@ function nmBuild(d) {
     const x = nmResolve(r.line);
     if (x.skip) { skipped.push(`${r.line} (${r.qty})  ← ${x.skip}`); return; }
     if (x.need) { learn.push(Object.assign({line: r.line, qty: r.qty}, x)); return; }
-    rows.push({name: x.p, color: x.c, size: x.s, qty: r.qty, from: r.line});
+    rows.push({name: x.p, color: x.c, size: x.s, qty: r.qty * nmMult(nmSplit(r.line)[1]), from: r.line});
   });
-  const multi = d.raw.filter(r => /(?<!\d)([2-9]|1\d)\s*개/.test(nmSplit(r.line)[1]));
+  const multi = d.raw.filter(r => r.qty > 0 && nmMult(nmSplit(r.line)[1]) > 1);
   d.learn = learn; d.skipped = skipped;
   d.rows = rows;
   const lq = learn.reduce((s, r) => s + r.qty, 0);
   d.warns = [...(d.warns0 || []), ...(learn.length ? [`처음 보는 이름 ${learn.length}줄 (${fmt(lq)}켤레) — 아래 "이름 가르치기"에서 알려 주세요. 안 가르치면 그 줄은 빠져요.`] : []),
-    ...(multi.length ? [`묶음 옵션(2개 등) ${multi.length}줄: 엑셀 수량을 그대로 뺐어요 — ${multi.slice(0, 3).map(r => r.line).join(' / ')}`] : [])];
+  ];
+  d.notes = multi.length ? [`묶음 옵션 ${multi.length}줄은 엑셀 수량 × 묶음 개수로 뺐어요: ` + multi.map(r => { const m = nmMult(nmSplit(r.line)[1]); return `${r.line} (${r.qty} × ${m} = ${r.qty * m})`; }).join(' / ')] : [];
+}
+// 묶음 옵션 (12/1 사장님): "2개 L size"·"M+M" 1개 = 2개, 2개 = 4개 → 엑셀 수량 × 묶음 개수
+function nmMult(opt) {
+  const n = (opt.match(/(?<!\d)(\d{1,2})\s*개/) || [])[1];
+  const plus = opt.match(/(?<![A-Za-z0-9])(?:XXL|XL|FREE|[SML]|\d)(?:\s*\+\s*(?:XXL|XL|FREE|[SML]|\d))+(?![A-Za-z0-9])/i);
+  return Math.max(n ? +n : 1, plus ? plus[0].split('+').length : 1, 1);
 }
 async function nmTeach(k, n, data) {
   const e = Object.assign({k, n, by: S.user.email || '', at: Date.now()}, data);
@@ -1420,6 +1427,7 @@ function drawDocs() {
         ${d.warns.length ? d.warns.map(w => `<div class="warnbox">⚠ ${esc(w)}</div>`).join('') : (/^(사진|PDF|엑셀)/.test(d.source) && use.length ? '<div class="okbox">✓ 서류에 적힌 합계와 맞아요</div>' : '')}
         ${d.skipped.length ? `<div class="muted" style="font-size:12.5px">숫자를 못 찾은 줄: ${d.skipped.map(esc).join(' / ')}</div>` : ''}
         ${newp.length ? `<div class="box" style="margin:8px 0"><b>회사 상품에 없는 이름 ${newp.length}개</b> — 이름이 틀렸으면 위 글을 고쳐서 다시 읽고, 새 상품이면 탭을 고르세요. 안 고르면 그 줄은 빼요.${newp.map(n => `<div class="row" style="margin-top:6px"><b style="min-width:120px">${esc(n)}</b><select data-rdnp="${di}|${esc(n)}"><option value="">(안 넣음)</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select></div>`).join('')}</div>` : ''}
+        ${(d.notes || []).map(t => `<div class="box" style="margin:6px 0;font-size:12.5px">📦 ${esc(t)}</div>`).join('')}
         ${nmLearnHtml(d, di)}
         <div class="row" style="margin:6px 0"><label class="muted">이 서류는</label><select data-rdkind="${di}"><option value="예정" ${d.kind === '예정' ? 'selected' : ''}>입고 예정 (아직 안 옴)</option><option value="입고" ${d.kind === '입고' ? 'selected' : ''}>바로 입고 (창고에 도착함)</option><option value="출고" ${d.kind === '출고' ? 'selected' : ''}>출고 (쿠팡 로켓그로스 등, 재고에서 뺌)</option></select>
           <input class="inp" data-rdtitle="${di}" value="${esc(d.title)}" style="flex:1;min-width:160px"></div>
