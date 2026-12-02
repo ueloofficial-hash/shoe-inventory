@@ -1399,6 +1399,7 @@ async function xlsToDoc(f) {
   if (chan) return chan;
   wb.SheetNames.forEach(sn => {
     const aoa = XLSX.utils.sheet_to_json(wb.Sheets[sn], {header: 1, raw: false, defval: ''});
+    if (gridToRows(aoa, sn, doc)) return;                      // 12/2: 사이즈가 옆으로 펼쳐진 주문서 표 (품명·색상·230·235…)
     aoa.forEach((r, i) => {
       const c = [0, 1, 2, 3].map(j => String(r[j] ?? '').trim());
       if (!c.some(Boolean)) return;
@@ -1410,6 +1411,37 @@ async function xlsToDoc(f) {
   });
   if (!doc.rows.length) doc.warns.push('읽은 줄이 없어요. 엑셀 칸 순서가 상품명 · 색상 · 사이즈 · 수량 인지 확인해 주세요 ([엑셀로 한 번에] → 양식 받기).');
   return doc;
+}
+// 12/2: 주문서 표 — 제목 줄에 품명(상품) + 사이즈 숫자 3개 이상이면 표로 읽음. 합계 칸과 다르면 경고
+function gridToRows(aoa, sn, doc) {
+  const cell = (r, j) => String((r || [])[j] ?? '').trim();
+  const isSize = t => /^\d{3}$/.test(t) && +t >= 200 && +t <= 330;
+  const h = aoa.findIndex(r => (r || []).some(t => /^(품\s*명|상\s*품\s*명?|모\s*델\s*명?)$/.test(String(t).trim())) && (r || []).filter(t => isSize(String(t).trim())).length >= 3);
+  if (h < 0) return false;
+  const H = aoa[h].map(t => String(t).trim());
+  const nc = H.findIndex(t => /^(품\s*명|상\s*품\s*명?|모\s*델\s*명?)$/.test(t)), cc = H.findIndex(t => /^(색\s*상|컬\s*러|칼\s*라)$/.test(t)), tc = H.findIndex(t => /^합\s*계$/.test(t));
+  const sz = H.map((t, j) => isSize(t) ? j : -1).filter(j => j >= 0);
+  const num = t => { const v = t.replace(/[,\s]/g, ''); return /^-?\d+$/.test(v) ? +v : null; };
+  let name = '', color = '', sum = 0;
+  for (let i = h + 1; i < aoa.length; i++) {
+    const r = aoa[i]; if (!r) continue;
+    const n = cell(r, nc), c = cc >= 0 ? cell(r, cc) : '';
+    const qs = sz.map(j => [H[j], num(cell(r, j))]).filter(([, q]) => q);
+    const tot = tc >= 0 ? num(cell(r, tc)) : null;
+    if (!qs.length) {
+      if (!n && !c && tot && tot !== sum) doc.warns.push(`[${sn}] 시트 총합계 ${tot}켤레인데 읽은 수량은 ${sum}켤레예요. 확인해 주세요.`);
+      continue;                                                // 빈 줄·안내 문구·총합계 줄
+    }
+    if (n) { name = n; color = ''; }
+    if (c) color = c;
+    if (!name) { doc.skipped.push(`[${sn} ${i + 1}줄] 품명이 없어요`); continue; }
+    const s = qs.reduce((a, [, q]) => a + q, 0);
+    if (qs.some(([, q]) => q < 0)) { doc.skipped.push(`[${sn} ${i + 1}줄] ${name} ${color} ← 마이너스 수량`); continue; }
+    if (tot !== null && tot !== s) doc.warns.push(`[${sn} ${i + 1}줄] ${name} ${color}: 합계 칸은 ${tot}인데 사이즈별로 더하면 ${s}예요.`);
+    qs.forEach(([size, q]) => doc.rows.push({name: norm(name), color: norm(color), size, qty: q}));
+    sum += s;
+  }
+  return true;
 }
 async function readGo() {
   const txt = $('rd-text').value.trim();
@@ -1457,10 +1489,11 @@ function drawDocs() {
   const cats = [...new Set(S.inv.map(p => p.cat).filter(Boolean))];
   const label = {ok: '<span class="pill good">있는 칸</span>', news: '<span class="pill blue">새 사이즈</span>', newc: '<span class="pill blue">새 색상</span>', newp: '<span class="pill warn">새 상품?</span>', err: '<span class="pill bad">오류</span>', dup: '<span class="pill">합침</span>'};
   $('rd-out').innerHTML = RD.docs.map((d, di) => {
-    const use = d.rows.filter(r => r.st !== 'err' && r.st !== 'dup'), tot = use.reduce((s, r) => s + r.qty, 0);
+    d.rows.forEach(r => { if (r.qty0 === undefined) r.qty0 = r.qty; });   // 12/2: 서류 수량 기억 (도착 수량으로 고쳐도)
+    const use = d.rows.filter(r => r.st !== 'err' && r.st !== 'dup' && r.qty > 0), tot = use.reduce((s, r) => s + r.qty, 0);
     const newp = [...new Set(d.rows.filter(r => r.st === 'newp').map(r => r.name))];
     return `<div class="card"><div class="chead"><span class="pname">${esc(d.title)}</span><span class="cat">${esc(d.source)}</span>${d.date ? `<span class="muted">${esc(d.date)}</span>` : ''}
-      <div class="stats"><span>칸 <b>${use.length}</b></span><span>합계 <b>${fmt(tot)}</b>켤레</span></div></div>
+      <div class="stats" data-rdstat="${di}">${rdStat(d)}</div></div>
       ${d.memo ? `<div class="pad muted" style="padding-bottom:0;font-size:12.5px">메모: ${esc(d.memo)}</div>` : ''}
       <div class="pad" style="padding-bottom:4px">
         ${d.warns.length ? d.warns.map(w => `<div class="warnbox">⚠ ${esc(w)}</div>`).join('') : (/^(사진|PDF|엑셀)/.test(d.source) && use.length ? '<div class="okbox">✓ 서류에 적힌 합계와 맞아요</div>' : '')}
@@ -1471,17 +1504,50 @@ function drawDocs() {
         <div class="row" style="margin:6px 0"><input type="hidden" data-rdkind="${di}" value="${RDK}">${RDK === '출고' ? '<span class="pill bad">🚚 출고 — 재고에서 빼요</span>' : '<span class="pill good">📦 입고 — 재고에 더해요</span>'}
           <input class="inp" data-rdtitle="${di}" value="${esc(d.title)}" style="flex:1;min-width:160px"></div>
       </div>
-      <div class="tbox"><table class="t"><tr><th>상품</th><th>색상</th><th>사이즈</th><th style="text-align:right">수량</th><th style="text-align:right">지금 재고</th><th>상태</th></tr>
-      ${d.rows.map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(r.color)}</td><td>${esc(r.size)}</td><td class="num">${fmt(r.qty)}</td><td class="num">${r.cur === null ? '' : fmt(r.cur)}</td><td>${label[r.st]} <span class="muted">${esc(r.msg)}</span></td></tr>`).join('') || '<tr><td colspan="6" class="muted">읽은 칸이 없어요</td></tr>'}
+      <div class="muted" style="padding:0 14px 6px;font-size:12.5px">실제로 온(나간) 수량이 서류와 다르면 <b>넣을 수량</b>을 고치세요. 안 온 상품은 <b>안 옴</b> → 0. 0인 줄은 저장 안 해요.</div>
+      <div class="tbox"><table class="t"><tr><th>상품</th><th>색상</th><th>사이즈</th><th style="text-align:right">서류 수량</th><th style="text-align:right">넣을 수량</th><th style="text-align:right">지금 재고</th><th>상태</th></tr>
+      ${d.rows.map((r, ri) => { const off = r.st === 'err' || r.st === 'dup', g = r.name + '|' + r.color, first = !off && d.rows.findIndex(x => x.st !== 'err' && x.st !== 'dup' && x.name + '|' + x.color === g) === ri;
+        return `<tr${r.qty !== r.qty0 ? ' style="background:var(--warn-bg,#fff7e0)"' : ''}><td><b>${esc(r.name)}</b>${first ? ` <button class="btn sm" data-rdzero="${di}|${esc(g)}" title="이 상품·색상 전부 0">안 옴</button>` : ''}</td><td>${esc(r.color)}</td><td>${esc(r.size)}</td><td class="num">${fmt(r.qty0)}</td>
+        <td class="num">${off ? '' : `<input class="inp" type="number" min="0" step="1" inputmode="numeric" data-rdq="${di}|${ri}" value="${r.qty}" style="width:72px;text-align:right">`}</td><td class="num">${r.cur === null ? '' : fmt(r.cur)}</td><td>${label[r.st]} <span class="muted">${esc(r.msg)}</span></td></tr>`; }).join('') || '<tr><td colspan="7" class="muted">읽은 칸이 없어요</td></tr>'}
       </table></div>
       <div class="sticky-act"><span class="muted">${d.warns.length ? '<b style="color:var(--bad)">경고를 확인하고 저장하세요</b>' : '확인하고 저장하세요'}</span><span style="margin-left:auto"></span><button class="btn pri" data-rdsave="${di}" ${use.length ? '' : 'disabled'}>저장</button></div></div>`;
   }).join('');
 }
+function rdStat(d) {   // 12/2: 칸·합계 (서류와 다르면 같이 보여 줌)
+  const ok = d.rows.filter(r => r.st !== 'err' && r.st !== 'dup'), use = ok.filter(r => r.qty > 0);
+  const tot = use.reduce((s, r) => s + r.qty, 0), tot0 = ok.reduce((s, r) => s + (r.qty0 ?? r.qty), 0);
+  return `<span>칸 <b>${use.length}</b></span><span>합계 <b>${fmt(tot)}</b>켤레</span>${tot !== tot0 ? `<span style="color:var(--bad)">서류 ${fmt(tot0)} → 넣을 ${fmt(tot)} (${tot - tot0 > 0 ? '+' : ''}${fmt(tot - tot0)})</span>` : ''}`;
+}
+function rdDiffMemo(d) {   // 12/2: 서류와 다르게 넣은 칸을 기록 메모로
+  const ch = d.rows.filter(r => r.st !== 'err' && r.st !== 'dup' && r.qty0 !== undefined && r.qty !== r.qty0);
+  if (!ch.length) return '';
+  const g = {}; ch.forEach(r => { const k = r.name + ' ' + r.color; (g[k] = g[k] || []).push(r); });
+  const parts = Object.entries(g).map(([k, rs]) => rs.every(r => !r.qty) && rs.length === d.rows.filter(r => r.st !== 'err' && r.st !== 'dup' && r.name + ' ' + r.color === k).length
+    ? `${k} 전부 안 옴(${-rs.reduce((s, r) => s + r.qty0, 0)})` : `${k} ` + rs.map(r => `${r.size} ${r.qty0}→${r.qty}`).join(', '));
+  const t = '서류와 다름: ' + parts.join(' / ');
+  return t.length > 300 ? t.slice(0, 297) + '…' : t;
+}
+document.addEventListener('input', e => {
+  const q = e.target.closest('[data-rdq]'); if (!q) return;
+  const [di, ri] = q.dataset.rdq.split('|').map(Number), d = RD.docs[di]; if (!d || !d.rows[ri]) return;
+  const v = parseInt(q.value, 10); d.rows[ri].qty = isNaN(v) || v < 0 ? 0 : v;
+  const tr = q.closest('tr'); if (tr) tr.style.background = d.rows[ri].qty !== d.rows[ri].qty0 ? 'var(--warn-bg,#fff7e0)' : '';
+  const st = document.querySelector(`[data-rdstat="${di}"]`); if (st) st.innerHTML = rdStat(d);
+  const sv = document.querySelector(`[data-rdsave="${di}"]`); if (sv) sv.disabled = !d.rows.some(r => r.st !== 'err' && r.st !== 'dup' && r.qty > 0);
+});
+document.addEventListener('click', e => {
+  const z = e.target.closest('[data-rdzero]'); if (!z) return;
+  const [di, ...gs] = z.dataset.rdzero.split('|'), g = gs.join('|'), d = RD.docs[+di]; if (!d) return;
+  const rs = d.rows.filter(r => r.st !== 'err' && r.st !== 'dup' && r.name + '|' + r.color === g);
+  const back = rs.every(r => !r.qty);                          // 다시 누르면 서류 수량으로 되돌림
+  rs.forEach(r => { r.qty = back ? r.qty0 : 0; });
+  drawDocs();
+});
 function docUse(di) {
   const d = RD.docs[di];
   const kind = document.querySelector(`[data-rdkind="${di}"]`).value, title = document.querySelector(`[data-rdtitle="${di}"]`).value.trim() || d.title;
   const npCat = {}; document.querySelectorAll(`select[data-rdnp^="${di}|"]`).forEach(s => { if (s.value) npCat[s.dataset.rdnp.split('|').slice(1).join('|')] = s.value; });
-  const use = d.rows.filter(r => r.st !== 'err' && r.st !== 'dup' && (r.st !== 'newp' || (npCat[r.name] && kind !== '출고'))).map(r => Object.assign({}, r, r.st === 'newp' ? {cat: npCat[r.name]} : {}));
+  const use = d.rows.filter(r => r.st !== 'err' && r.st !== 'dup' && r.qty > 0 && (r.st !== 'newp' || (npCat[r.name] && kind !== '출고'))).map(r => Object.assign({}, r, r.st === 'newp' ? {cat: npCat[r.name]} : {}));
   return {d, kind, title, use, tot: use.reduce((s, r) => s + r.qty, 0)};
 }
 async function storeDoc(x) {   // 확인창 없이 저장 (확인은 부르는 쪽에서)
@@ -1489,7 +1555,7 @@ async function storeDoc(x) {   // 확인창 없이 저장 (확인은 부르는 �
   if (kind === '예정') await savePlan(Object.assign({}, d, {title}), use);
   else {
     if (kind === '입고') for (const r of use) if (r.st === 'newp' && findProd(r.name) < 0) await createProduct(r.name, r.cat, [], []);
-    const memo = [title, d.memo].filter(Boolean).join(' · ');
+    const memo = [title, d.memo, rdDiffMemo(d)].filter(Boolean).join(' · ');
     const res = await writeChanges(use.map(r => ({product: r.name, color: r.color, size: r.size, mode: 'add', value: kind === '출고' ? -r.qty : r.qty})), kind, memo, {allowNew: kind === '입고'});
     if (!res || !res.done.length) return false;
   }
