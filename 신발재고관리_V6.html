@@ -277,7 +277,7 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
     <div id="recv-read">
       <div class="card pad">
         <b>카톡 글을 붙여넣거나, 파일을 끌어다 놓으세요</b> <span class="muted">— 카톡 글·txt, 엑셀(칸 순서: 상품명·색상·사이즈·수량)은 무료. 사진·PDF 는 AI 키가 있어야 읽어요</span>
-        <p class="muted" style="margin:4px 0 10px">읽은 결과를 먼저 보여드려요. 확인하고 <b>입고 예정</b>(아직 안 온 것), <b>바로 입고</b>(창고에 도착한 것), <b>출고</b>(쿠팡 로켓그로스 등으로 내보낸 것) 중 하나로 저장해요. 서류에 적힌 합계와 안 맞으면 빨간 경고가 떠요.</p>
+        <p class="muted" id="rd-help" style="margin:4px 0 10px">여기 넣은 건 전부 <b>입고</b>예요. 읽은 결과를 먼저 보여드리고, 저장하면 재고에 <b>더해요</b>. 서류에 적힌 합계와 안 맞으면 빨간 경고가 떠요.</p>
         <div class="drop" id="rd-drop">
           <textarea id="rd-text" placeholder="예)&#10;11/19 키엘노엘 주문드릴게요.&#10;투톤장화 네이비 240/32&#10;뉴오픈 블랙 230/15 250/10 260/10 270/5&#10;&#10;사진은 여기로 끌어다 놓거나 Ctrl+V 로 붙여넣어도 돼요. 수십 장·폴더째 끌어다 놓아도 돼요."></textarea>
           <div class="thumbs" id="rd-thumbs"></div>
@@ -317,6 +317,8 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
   <!-- ═══ 출고 (11/30) ═══ -->
   <section id="v-out" class="hidden">
     <h2>🚚 출고</h2>
+    <div id="out-read-slot"></div>
+    <div style="margin:18px 0 6px"><b>주문 파일로 계산</b> <span class="muted">(이 PC 에서만)</span></div>
     <p class="desc">수집·보내기 BAT 가 만든 주문 파일을 읽어서, 그날 나간 만큼 재고에서 빼요. <b>언제 눌러도, 몇 번 눌러도 괜찮아요.</b> 이미 뺀 건 다시 안 빼고 <b>달라진 만큼만</b> 고쳐요 (새 주문은 더 빼고, 미송·[취소]는 되돌려요).</p>
     <div class="card pad">
       <div class="row">
@@ -1466,7 +1468,7 @@ function drawDocs() {
         ${newp.length ? `<div class="box" style="margin:8px 0"><b>회사 상품에 없는 이름 ${newp.length}개</b> — 있는 상품이면 위 <b>🏷️ 이름 가르치기</b>에서 고르세요. 정말 새 상품일 때만 여기서 탭을 고르세요. 안 고르면 그 줄은 빼요.${newp.map(n => `<div class="row" style="margin-top:6px"><b style="min-width:120px">${esc(n)}</b><select data-rdnp="${di}|${esc(n)}"><option value="">(안 넣음)</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select></div>`).join('')}</div>` : ''}
         ${(d.notes || []).map(t => `<div class="box" style="margin:6px 0;font-size:12.5px">📦 ${esc(t)}</div>`).join('')}
         ${nmLearnHtml(d, di)}
-        <div class="row" style="margin:6px 0"><label class="muted">이 서류는</label><select data-rdkind="${di}"><option value="예정" ${d.kind === '예정' ? 'selected' : ''}>입고 예정 (아직 안 옴)</option><option value="입고" ${d.kind === '입고' ? 'selected' : ''}>바로 입고 (창고에 도착함)</option><option value="출고" ${d.kind === '출고' ? 'selected' : ''}>출고 (쿠팡 로켓그로스 등, 재고에서 뺌)</option></select>
+        <div class="row" style="margin:6px 0"><input type="hidden" data-rdkind="${di}" value="${RDK}">${RDK === '출고' ? '<span class="pill bad">🚚 출고 — 재고에서 빼요</span>' : '<span class="pill good">📦 입고 — 재고에 더해요</span>'}
           <input class="inp" data-rdtitle="${di}" value="${esc(d.title)}" style="flex:1;min-width:160px"></div>
       </div>
       <div class="tbox"><table class="t"><tr><th>상품</th><th>색상</th><th>사이즈</th><th style="text-align:right">수량</th><th style="text-align:right">지금 재고</th><th>상태</th></tr>
@@ -1677,6 +1679,7 @@ function go(v) {
   document.querySelectorAll('#nav button, #bnav button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
   $('searchbox').classList.toggle('hidden', v !== 'home');
   if (v === 'home') renderHome();
+  if (v === 'recv' || v === 'out') rdMode(v === 'out' ? '출고' : '입고');
   if (v === 'recv') { setRT(); if (RT === 'one') renderRecvOne(); }
   if (v === 'count') renderCount();
   if (v === 'out') renderOut();
@@ -1697,6 +1700,16 @@ document.addEventListener('click', e => {
   if (e.target.closest('[data-goplan]')) { RT = 'plan'; setRT(); go('recv'); return; }
   const pt = e.target.closest('[data-pt]'); if (pt) { document.querySelectorAll('[data-pt]').forEach(b => b.classList.toggle('on', b === pt)); $('prod-new').classList.toggle('hidden', pt.dataset.pt !== 'new'); $('prod-add').classList.toggle('hidden', pt.dataset.pt !== 'add'); return; }
 });
+// 12/1 사용자: 입고 탭에 넣으면 입고(더함), 출고 탭에 넣으면 출고(뺌). 글·파일 칸은 하나를 두 탭이 같이 씀
+let RDK = '입고';
+function rdMode(k) {
+  const box = $('recv-read');
+  if (RDK !== k) { RDK = k; RD.docs = []; drawDocs(); }
+  if (k === '출고') { $('out-read-slot').appendChild(box); box.classList.remove('hidden'); }
+  else $('v-recv').insertBefore(box, $('recv-plan'));
+  $('rd-help').innerHTML = k === '출고' ? '여기 넣은 건 전부 <b>출고</b>예요. 읽은 결과를 먼저 보여드리고, 저장하면 재고에서 <b>빼요</b>. 서류에 적힌 합계와 안 맞으면 빨간 경고가 떠요.'
+    : '여기 넣은 건 전부 <b>입고</b>예요. 읽은 결과를 먼저 보여드리고, 저장하면 재고에 <b>더해요</b>. 서류에 적힌 합계와 안 맞으면 빨간 경고가 떠요.';
+}
 function setRT() { document.querySelectorAll('[data-rt]').forEach(b => b.classList.toggle('on', b.dataset.rt === RT)); ['read', 'plan', 'bulk', 'one'].forEach(x => $('recv-' + x).classList.toggle('hidden', RT !== x)); if (RT === 'plan') renderPlans(); }
 let qt; $('q').addEventListener('input', e => { clearTimeout(qt); qt = setTimeout(() => { S.q = e.target.value; S.limit = 40; renderHome(); }, 150); });
 $('sort').onchange = e => { S.sort = e.target.value; renderHome(); };
