@@ -1656,7 +1656,11 @@ async function outCalc() {
   OUT.busy = true; btn.disabled = true; btn.textContent = '계산 중… (30초~1분)'; $('out-prev').innerHTML = '';
   try {
     let r;
-    try { const res = await fetch(`/api/chulgo?date=${encodeURIComponent(ymd2(day))}`, {cache: 'no-store'}); r = await res.json(); }
+    // 12/3 사용자: 기준 재고 = 지금 V6 재고 + 이 날 이미 뺀 것 (= 그날 출고 전 재고) → 서버로 같이 보냄
+    const {m: done} = await outApplied(day);
+    const base = JSON.parse(JSON.stringify(S.inv || [])).filter(Boolean);
+    base.forEach(p => (p.colors || []).forEach(c => (c.sizes || []).forEach(z => { const a = done[key(p.name, c.color, z.size)]; if (a) z.stock = (+z.stock || 0) + a.q; })));
+    try { const res = await fetch(`/api/chulgo?date=${encodeURIComponent(ymd2(day))}`, {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({products: base, at: Date.now(), by: (S.user && S.user.email) || ''})}); r = await res.json(); }
     catch (e) { r = {ok: false, err: '출고 계산 서버에 연결이 안 돼요. 이 PC 에서 "V6_열기.bat" 로 V6 를 열어 주세요.'}; }
     if (!r.ok) { $('out-prev').innerHTML = `<div class="card pad"><div class="warnbox">⚠ ${esc(r.err)}</div>${r.log ? `<pre class="muted" style="white-space:pre-wrap;font-size:12px">${esc(r.log)}</pre>` : ''}</div>`; return; }
     OUT.r = r; await outShow();
