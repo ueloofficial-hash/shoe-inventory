@@ -256,6 +256,7 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
       <select id="sort" aria-label="정렬"><option value="issue">문제 많은 순</option><option value="sold">많이 팔린 순</option><option value="name">이름 순</option></select>
       <select id="warn" aria-label="곧 떨어짐 기준"><option value="3">3일 안 소진 → 주황</option><option value="7" selected>7일 안 소진 → 주황</option><option value="14">14일 안 소진 → 주황</option></select>
       <span class="muted" id="count"></span>
+      <button class="btn pri" style="margin-left:auto" onclick="outRefresh()" title="수집이 끝난 뒤 누르면 오늘 출고를 계산해요. 확인하고 [반영하기]를 눌러야 재고에서 빠져요">🔄 오늘 출고 갱신</button>   <!-- 12/3 사용자 요청 -->
     </div>
     <div class="legend">
       <span><i class="sw" style="background:var(--ok)"></i>넉넉</span>
@@ -1736,7 +1737,12 @@ async function outUndo() {
   });
   if (OUT.r) await outShow(); else await renderOut();
 }
-$('out-date') && ($('out-date').onchange = () => { OUT.r = null; $('out-prev').innerHTML = ''; renderOut(); });
+async function outRefresh() {          // 12/3: 메인 화면 [🔄 오늘 출고 갱신] → 출고 화면 + 오늘 날짜로 바로 계산 (반영은 사람이 확인 후)
+  if (OUT.busy) { go('out'); return; }
+  go('out'); $('out-date').value = today(); OUT.r = null; $('out-prev').innerHTML = '';
+  await renderOut(); await outCalc();
+}
+$('out-date') && ($('out-date').onchange =() => { OUT.r = null; $('out-prev').innerHTML = ''; renderOut(); });
 
 /* ════════ 메뉴 / 이벤트 ════════ */
 function go(v) {
