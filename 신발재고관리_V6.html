@@ -253,7 +253,7 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
     <div class="kpis" id="kpis"></div>
     <div class="bar"><div class="chips" id="cats"></div></div>
     <div class="bar">
-      <select id="sort" aria-label="정렬"><option value="issue">문제 많은 순</option><option value="sold">많이 팔린 순</option><option value="name">이름 순</option></select>
+      <select id="sort" aria-label="정렬"><option value="issue">문제 많은 순</option><option value="sold">많이 팔린 순</option><option value="name" selected>이름 순</option></select>
       <select id="warn" aria-label="곧 떨어짐 기준"><option value="3">3일 안 소진 → 주황</option><option value="7" selected>7일 안 소진 → 주황</option><option value="14">14일 안 소진 → 주황</option></select>
       <span class="muted" id="count"></span>
       <button class="btn pri" style="margin-left:auto" onclick="outRefresh()" title="수집이 끝난 뒤 누르면 오늘 출고를 계산해요. 확인하고 [반영하기]를 눌러야 재고에서 빠져요">🔄 오늘 출고 갱신</button>   <!-- 12/3 사용자 요청 -->
@@ -444,7 +444,7 @@ if (window.__TEST_MODE) document.getElementById('testbar').classList.remove('hid
 
 /* ════════ 상태 ════════ */
 const S = {inv: [], updatedAt: 0, loaded: false, so: {}, sales: {}, days: 14, period: '', logs: {}, plans: {}, planMap: {}, cfg: {}, seen: {},
-           q: '', cat: '전체', status: 'all', sort: 'issue', warn: 7, limit: 40, view: 'home', user: null};
+           q: '', cat: '전체', status: 'all', sort: 'name', warn: 7, limit: 40, view: 'home', user: null};
 
 /* ════════ 도구 ════════ */
 const norm = s => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -753,7 +753,7 @@ function bindPicker(id, onPick, extraSort) {
   const draw = () => {
     const q = nkey(inp.value);
     let ps = S.inv.map((p, i) => ({p, i})).filter(({p}) => !p.hidden && (!q || nkey(p.name).includes(q)));
-    if (extraSort) ps.sort(extraSort);
+    ps.sort(extraSort || ((a, b) => norm(a.p.name).localeCompare(norm(b.p.name), 'ko', {numeric: true})));   // 12/4 사용자: 상품 고르기 목록도 이름 오름차순
     list.innerHTML = ps.slice(0, 40).map(({p, i}) => { const s = summarize(p); return `<button data-i="${i}"><b>${esc(norm(p.name))}</b><span class="muted">${esc(p.cat || '')}</span><span class="muted" style="margin-left:auto">재고 ${fmt(s.total)}${s.cnt.neg ? ` · <span style="color:var(--bad)">마이너스 ${s.cnt.neg}</span>` : ''}</span></button>`; }).join('') || '<div class="pad muted">없어요</div>';
     list.classList.remove('hidden');
   };
@@ -1380,7 +1380,7 @@ function nmLearnHtml(d, di) {
   if (!d.learn || !d.learn.length) return '';
   const grp = new Map();
   d.learn.forEach(r => { const g = r.need === 'p' ? 'p|' + r.base : r.need === 'c' ? 'c|' + r.base + '|' + r.cw : 's|' + r.line; if (!grp.has(g)) grp.set(g, Object.assign({n: 0, q: 0, ex: r.line}, r)); const o = grp.get(g); o.n++; o.q += r.qty; });
-  const prodOpts = `<option value="">상품 고르기…</option><option value="제외">— 창고 상품 아님 (안 뺌) —</option>` + S.inv.filter(p => !p.hidden).map(p => norm(p.name)).sort((a, b) => a.localeCompare(b, 'ko')).map(n => `<option>${esc(n)}</option>`).join('');
+  const prodOpts = `<option value="">상품 고르기…</option><option value="제외">— 창고 상품 아님 (안 뺌) —</option>` + S.inv.filter(p => !p.hidden).map(p => norm(p.name)).sort((a, b) => a.localeCompare(b, 'ko', {numeric: true})).map(n => `<option>${esc(n)}</option>`).join('');
   const colOf = p => { const pi = findProd(p); return pi < 0 ? [] : (S.inv[pi].colors || []); };
   const rows = [...grp.entries()].map(([g, o]) => {
     let ctl = '';
@@ -1701,7 +1701,7 @@ function outDiff(r, A) {
     const t = T[k] ? T[k].q : 0, a = A[k] ? A[k].q : 0;
     if (t !== a) { const x = T[k] || A[k]; out.push({k, p: x.p, c: x.c, s: x.s, t, a}); }
   });
-  return out.sort((x, y) => x.k.localeCompare(y.k, 'ko'));
+  return out.sort((x, y) => x.k.localeCompare(y.k, 'ko', {numeric: true}));   // 12/4 사용자: 상품명 오름차순 (숫자는 크기대로)
 }
 async function renderOut() {
   if (!$('out-date').value) $('out-date').value = today();
