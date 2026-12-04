@@ -1110,6 +1110,18 @@ function guessKind(txt) {
   if (/입고\s*(됐|되었|완료|했)|도착|들어왔|들어옴|받았/.test(txt)) return '입고';
   return '예정';
 }
+const TXT_ALIAS = {'502': 'F502', '530': 'DB-530', '422': 'TM-422', 'LB5': 'LB-5'};
+// 12/4 사용자: 색상 같은 말 — 칸이 없을 때만, 딱 하나로 정해질 때만 (429 블랙 = 블랙/화이트 칸, 출고 매칭규칙과 같음)
+const COLOR_ALIAS = {'429': {'블랙': '블랙/화이트'}};
+const COLOR_EN = {'블랙': 'BLACK', '화이트': 'WHITE', '네이비': 'NAVY', '그레이': 'GRAY', '베이지': 'BEIGE', '브라운': 'BROWN', '레드': 'RED', '핑크': 'PINK', '블루': 'BLUE', '그린': 'GREEN', '카키': 'KHAKI', '아이보리': 'IVORY', '실버': 'SILVER', '골드': 'GOLD', '와인': 'WINE', '오렌지': 'ORANGE', '옐로우': 'YELLOW', '퍼플': 'PURPLE', '민트': 'MINT', '차콜': 'CHARCOAL'};
+function colorAlias(p, color) {
+  const cols = (p.colors || []).map(x => x.color), one = L => L.length === 1 ? L[0] : null, k = compact(color);
+  const a = COLOR_ALIAS[norm(p.name)] && COLOR_ALIAS[norm(p.name)][norm(color)];
+  if (a && cols.includes(a)) return a;
+  const en = COLOR_EN[norm(color)];
+  return one(cols.filter(c => en && compact(c) === en.toLowerCase()))
+    || one(cols.filter(c => compact(c).replace(/\//g, '') === k.replace(/\//g, '')));   // 블랙그레이 = 블랙/그레이
+}
 function parseText(txt) {
   const lines = txt.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const doc = {source: '글', title: '', date: '', kind: guessKind(txt), rows: [], warns: [], skipped: [], txt};
@@ -1120,9 +1132,14 @@ function parseText(txt) {
   const names = S.inv.map(p => ({p, ks: [...new Set([compact(p.name), compact(String(p.name).replace(/\(.*?\)/g, ''))])].filter(Boolean)}));
   // 이름표의 줄임말 (12/1: 비스크 = 킹비스크, 031중굽 = 보테가 슬리퍼 중굽 …) — 색상이 정해진 것은 그 색상
   Object.values(NM.name).forEach(e => { const pi = e.p === '제외' ? -1 : findProd(e.p); if (pi >= 0 && compact(e.n)) names.push({p: S.inv[pi], ks: [compact(e.n)], c: e.c || ''}); });
+  // 12/4 사용자: 줄임 이름 (출고 매칭규칙과 같음) — 그 이름의 상품이 따로 없을 때만
+  Object.entries(TXT_ALIAS).forEach(([a, t]) => { const pi = findProd(t); if (pi >= 0 && findProd(a) < 0) names.push({p: S.inv[pi], ks: [compact(a)]}); });
   let cur = null, curColor = '';
   const groups = []; let grp = null;          // "썬코리아 13개" 같은 업체 줄 → 합계 확인
-  const PAIR = /(\d{3}|XXL|XL|FREE|S|M|L)\s*(?:[\/:×xX*＊=]|-(?=\s*\d))\s*(\d{1,5})(?!\d)/gi;
+  // 12/4: 영문자 바로 뒤 글자(SL-16 의 L-16)는 사이즈로 안 봄
+  const PAIR = /(\d{3}|(?<![A-Za-z])(?:XXL|XL|FREE|S|M|L))\s*(?:[\/:×xX*＊=]|-(?=\s*\d))\s*(\d{1,5})(?!\d)/gi;
+  // 12/4 사용자: "101 블랙 245" 처럼 수량 없이 사이즈로 끝나는 줄 = 1개 (상품·색상을 확실히 찾을 때만)
+  const BARE1 = /^(.*?\S)\s+(\d{3}|XXL|XL|FREE|S|M|L)$/i;
   const PAIR2 = /(\d{3})\s+(\d{1,5})\s*(?:개|족|켤레|ea|EA)/g;
   const bareC = c => compact(c).replace(/\(.*?\)|[남여]/g, '');
   // 12/4 사용자: 사이즈 생략 숫자 줄 — "106 블랙" 다음 줄 "0 40 20 120 160 / 140 200 80 100 80 60" = 230 235 240 245 250 / 255 260 265 270 275 280
@@ -1159,6 +1176,17 @@ function parseText(txt) {
     let all = [...line.matchAll(PAIR)];
     if (!all.length) all = [...line.matchAll(PAIR2)];
     if (!all.length) {
+      const b1 = line.match(BARE1);
+      if (b1 && (!/^\d+$/.test(b1[2]) || (+b1[2] >= 210 && +b1[2] <= 300))) {
+        const keep = [cur, curColor], bh = b1[1].replace(/[,·]/g, ' ').trim();
+        pickHead(bh, compact(bh));
+        if (cur && !cur.unknown && curColor) {
+          prevLine = '';
+          doc.rows.push({name: norm(cur.name), color: curColor, size: b1[2].toUpperCase(), qty: 1}); if (grp) grp.got += 1;
+          continue;
+        }
+        [cur, curColor] = keep;
+      }
       const gm = line.match(/^(.*?\S)\s+(\d{1,5})\s*(?:개|족|켤레)\s*$/);
       if (gm) { grp = {name: gm[1], want: +gm[2], got: 0}; groups.push(grp); cur = null; curColor = ''; if (!doc.title) doc.title = line.slice(0, 40); prevLine = ''; continue; }
       prevLine = line;
@@ -1318,7 +1346,8 @@ function classify(rows) {
       const p = S.inv[pi]; r.name = norm(p.name);
       const sh = NM_SHARE[r.name] && NM_SHARE[r.name][norm(r.size)]; if (sh) { r.size0 = r.size; r.size = sh; }   // 뉴오픈 255 → 250 등
       if (!r.color && (p.colors || []).length === 1) r.color = p.colors[0].color;
-      const c = (p.colors || []).find(x => norm(x.color) === norm(r.color));
+      let c = (p.colors || []).find(x => norm(x.color) === norm(r.color));
+      if (!c && r.color) { const ca = colorAlias(p, r.color); if (ca) { r.color0 = r.color; r.color = ca; c = p.colors.find(x => x.color === ca); } }   // 12/4
       if (!r.color) { r.st = 'err'; r.msg = '색상을 못 읽음'; return r; }
       if (!c) { r.st = 'newc'; r.msg = `새 색상 (지금: ${(p.colors || []).map(x => x.color).join(', ')})`; }
       else { const z = (c.sizes || []).find(x => norm(x.size) === norm(r.size)); if (!z) { r.st = 'news'; r.msg = '새 사이즈 칸'; } else r.cur = Number(z.stock) || 0; if (r.size0 && r.st === 'ok') r.msg = `${r.size0} 주문 → ${r.size} 칸에서`; }
