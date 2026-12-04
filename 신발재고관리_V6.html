@@ -1331,7 +1331,9 @@ function docFp(d) {
   let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 1000000007; return 'f' + h;
 }
 const RD = {imgs: [], docs: []};
-function drawThumbs() { const n = RD.imgs.length; $('rd-thumbs').innerHTML = RD.imgs.slice(0, 24).map(f => fileKind(f) === 'img' ? `<img src="${URL.createObjectURL(f)}" title="${esc(f.name)}">` : `<span class="pill blue" title="${esc(f.name)}">${{pdf: '📄', txt: '💬', xls: '📊'}[fileKind(f)]} ${esc(f.name.length > 18 ? f.name.slice(0, 16) + '…' : f.name)}</span>`).join('') + (n > 24 ? `<span class="pill">+${n - 24}장</span>` : '') + (n ? `<span class="muted" style="align-self:center">사진 ${n}장</span>` : ''); }
+// 12/4 사용자: 사진·파일마다 ✕ → 그 한 장만 빼기
+const THX = i => `<button type="button" title="이것만 빼기" onclick="event.stopPropagation();RD.imgs.splice(${i},1);drawThumbs()" style="position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:none;background:#d33;color:#fff;font-size:12px;line-height:20px;padding:0;cursor:pointer">✕</button>`;
+function drawThumbs() { const n = RD.imgs.length; $('rd-thumbs').innerHTML = RD.imgs.slice(0, 24).map((f, i) => `<span style="position:relative;display:inline-block">${fileKind(f) === 'img' ? `<img src="${URL.createObjectURL(f)}" title="${esc(f.name)}">` : `<span class="pill blue" title="${esc(f.name)}">${{pdf: '📄', txt: '💬', xls: '📊'}[fileKind(f)]} ${esc(f.name.length > 18 ? f.name.slice(0, 16) + '…' : f.name)}</span>`}${THX(i)}</span>`).join('') + (n > 24 ? `<span class="pill">+${n - 24}장</span>` : '') + (n ? `<span class="muted" style="align-self:center">사진 ${n}장</span>` : ''); }
 const okFile = f => /^image\//.test(f.type) || /\.(pdf|xlsx|xlsm|xls|csv|txt)$/i.test(f.name);
 const fileKind = f => /^image\//.test(f.type) ? 'img' : /\.pdf$/i.test(f.name) ? 'pdf' : /\.txt$/i.test(f.name) ? 'txt' : 'xls';
 function addImgs(files) { const have = new Set(RD.imgs.map(f => f.name + '|' + f.size)); [...files].filter(f => okFile(f) && !have.has(f.name + '|' + f.size)).forEach(f => RD.imgs.push(f)); drawThumbs(); }
@@ -1930,6 +1932,8 @@ async function ocPick(k) {
   const bad = await ocCheck(k, h);
   if (bad) { toast(bad, true); return; }
   await ocSet(k, h); toast(OC_DIRS[k].label + ' 연결됨'); ocDirsUi();
+  const pv = $('out-prev');   // 12/4: 연결 전에 눌러서 남은 '폴더 연결해 주세요' 경고 지움 (계산 결과는 그대로)
+  if (pv && pv.querySelector('.warnbox') && !pv.querySelector('table') && /폴더|허락/.test(pv.innerText)) pv.innerHTML = '';
 }
 async function ocPerm(k, ask) {      // → 허락된 폴더 또는 null
   const h = await ocGet(k); if (!h) return null;
