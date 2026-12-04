@@ -149,6 +149,7 @@ td.c.low{background:var(--low);color:var(--low-ink);border-color:var(--low-bd)}
 td.c.last{background:var(--last);color:var(--last-ink);border-color:var(--last-bd)}
 td.c.zero{background:var(--zero);color:var(--zero-ink);border-color:var(--zero-bd)}
 td.c.out{background:var(--out);color:var(--out-ink);border-color:var(--out)}
+td.c.pick{cursor:pointer;box-shadow:inset 0 0 0 2px #93c5fd} td.c.sel{box-shadow:inset 0 0 0 4px #2563eb} td.c.sel .d::before{content:'✔ '} td.c.nopick{opacity:.35;cursor:not-allowed}
 td.c.neg{background:var(--neg);color:var(--neg-ink);border-color:var(--neg)}
 td.c.empty{background:var(--none);color:var(--sub)} td.c.empty .n{font-weight:600;font-size:14px}
 td.c.none{background:var(--none);border-style:dashed;color:var(--sub);cursor:default}
@@ -256,7 +257,8 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
       <select id="sort" aria-label="정렬"><option value="issue">문제 많은 순</option><option value="sold">많이 팔린 순</option><option value="name" selected>이름 순</option></select>
       <select id="warn" aria-label="곧 떨어짐 기준"><option value="3">3일 안 소진 → 주황</option><option value="7" selected>7일 안 소진 → 주황</option><option value="14">14일 안 소진 → 주황</option></select>
       <span class="muted" id="count"></span>
-      <button class="btn pri" style="margin-left:auto" onclick="outRefresh()" title="수집이 끝난 뒤 누르면 오늘 출고를 계산해요. 확인하고 [반영하기]를 눌러야 재고에서 빠져요">🔄 오늘 출고 갱신</button>   <!-- 12/3 사용자 요청 -->
+      <button class="btn" id="sel-btn" style="margin-left:auto" onclick="selToggle()" title="품절 표시된 칸을 여러 개 골라 한 번에 풀어요">☑ 골라서 품절 해제</button>   <!-- 12/4 사용자 요청 -->
+      <button class="btn pri" onclick="outRefresh()" title="수집이 끝난 뒤 누르면 오늘 출고를 계산해요. 확인하고 [반영하기]를 눌러야 재고에서 빠져요">🔄 오늘 출고 갱신</button>   <!-- 12/3 사용자 요청 -->
     </div>
     <div class="legend">
       <span><i class="sw" style="background:var(--ok)"></i>넉넉</span>
@@ -267,7 +269,9 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
       <span><i class="sw" style="background:var(--out)"></i>품절</span>
       <span><i class="sw" style="background:var(--neg)"></i>마이너스 (재고조사)</span>
     </div>
+    <div id="sel-top" class="hidden"></div>
     <div id="list"></div>
+    <div id="sel-bot" class="sticky-act hidden"></div>
   </section>
 
   <!-- ═══ 입고 ═══ -->
@@ -573,8 +577,30 @@ async function writeChanges(changes, type, memo, opt = {}) {
     up[`${PATH.inv}/updatedAt`] = at; up[`${PATH.inv}/updatedBy`] = S.user.email || '';
     await db.ref().update(up);
   }
+  let soCleared = [];
+  if (type === '입고' && done.length) {          // 12/4 사용자: 키엘노엘은 입고되면 '품절' 표시 자동 해제 ('마지막 재고'는 그대로)
+    soCleared = autoSoList(done.filter(d => d.after > d.before).map(d => ({name: d.product, color: d.color, size: d.size, qty: d.after - d.before})));
+    const at2 = Date.now(), by2 = S.user.email || '';
+    await Promise.all(soCleared.map(async x => {
+      await db.ref(`${PATH.so}/${x.id}`).set(null);
+      await db.ref(`${PATH.log}/${today()}/so${uid()}`).set({at: at2, by: by2, type: '품절표시', product: x.p, color: x.c, size: x.s, before: 0, after: 0, delta: 0, memo: '품절 해제 (입고 자동)'});
+    }));
+    if (soCleared.length) setTimeout(() => toast(`키엘노엘 품절 표시 ${soCleared.length}칸을 풀었어요 (입고됨)`), 1500);
+  }
   if (fails.length) toast(`저장 못 한 상품 ${fails.length}개: ${fails.map(f => f[0]).join(', ')}`, true);
-  return {done, fails, batch};
+  return {done, fails, batch, soCleared};
+}
+const SO_AUTO_CAT = '키엘노엘';
+function autoSoList(items) {      // 입고 줄 → 풀릴 품절 칸 (키엘노엘 · '품절' 종류만)
+  const out = [], seen = new Set();
+  for (const r of items) {
+    if (!(r.qty > 0)) continue;
+    const p = S.inv[findProd(r.name)]; if (!p || (p.cat || '') !== SO_AUTO_CAT) continue;
+    const k = key(p.name, r.color, r.size), so = S.so[k];
+    if (!so || so.kind === '마지막' || seen.has(k)) continue;
+    seen.add(k); out.push({k, id: so.id, p: norm(p.name), c: so.color || r.color, s: String(so.size || r.size)});
+  }
+  return out;
 }
 
 /* ════════ 칸 상태 ════════ */
@@ -636,6 +662,36 @@ function renderHome() {
   const shown = rows.slice(0, S.limit);
   $('list').innerHTML = shown.length ? shown.map(cardHtml).join('') + (rows.length > S.limit ? `<button class="more" data-more="1">더 보기 (${rows.length - S.limit}개 남음)</button>` : '')
     : '<div class="empty-msg">조건에 맞는 상품이 없어요.</div>';
+  selUi();
+}
+/* 12/4 사용자: 여러 칸 골라서 한 번에 품절 해제 (재고 숫자는 안 바뀜, 칸마다 기록 남김) */
+const SEL = {on: false, m: {}};
+function soCells(p) { const out = []; for (const c of p.colors || []) for (const z of c.sizes || []) { const k = key(p.name, c.color, z.size), so = S.so[k]; if (so) out.push({k, p: norm(p.name), c: c.color, s: String(z.size), stock: Number(z.stock) || 0, so}); } return out; }
+function shownProds() { const q = nkey(S.q); return S.inv.filter(p => p && !p.hidden && (S.cat === '전체' || (p.cat || '기타') === S.cat) && (!q || nkey(p.name).includes(q) || (p.colors || []).some(c => nkey(c.color).includes(q)))); }
+function selToggle() { SEL.on = !SEL.on; SEL.m = {}; if (SEL.on && S.status === 'all') S.status = 'out'; renderHome(); }
+function selUi() {
+  Object.keys(SEL.m).forEach(k => { if (!S.so[k]) delete SEL.m[k]; });      // 다른 사람이 이미 푼 칸은 빼기
+  $('sel-btn').textContent = SEL.on ? '✖ 고르기 그만' : '☑ 골라서 품절 해제';
+  $('sel-top').classList.toggle('hidden', !SEL.on); $('sel-bot').classList.toggle('hidden', !SEL.on);
+  if (!SEL.on) return;
+  const n = Object.keys(SEL.m).length;
+  $('sel-top').innerHTML = `<div class="card pad" style="margin:8px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><b>품절 칸을 눌러서 고르세요</b><span class="muted">(파란 테두리 = 고른 칸, 다시 누르면 빠짐)</span>
+    <button class="btn sm" onclick="selStock()">재고 있는 품절 칸 전부 선택</button><button class="btn sm" onclick="SEL.m={};renderHome()">고른 것 다 빼기</button></div>`;
+  $('sel-bot').innerHTML = `<b>${n}칸 골랐어요</b><button class="btn pri" ${n ? '' : 'disabled'} onclick="selClear()">품절 해제</button><button class="btn" onclick="selToggle()">그만</button>`;
+}
+function selAdd(list) { list.forEach(x => { SEL.m[x.k] = x; }); renderHome(); }
+function selStock() { const l = shownProds().flatMap(soCells).filter(x => x.stock > 0); if (!l.length) { toast('재고가 있는데 품절 표시된 칸이 없어요'); return; } selAdd(l); toast(`${l.length}칸 골랐어요`); }
+async function selClear() {
+  if (liveBlock()) return;
+  const L = Object.values(SEL.m).filter(x => S.so[x.k]); if (!L.length) return;
+  const ok = await confirmBox(`품절 해제 ${L.length}칸`, `<p>아래 칸의 품절 표시를 풀어요. 재고 숫자는 안 바뀌어요.</p><div style="max-height:260px;overflow:auto;font-size:13px">${L.map(x => `<div>${esc(x.p)} · ${esc(x.c)} · ${esc(x.s)} <span class="muted">(재고 ${fmt(x.stock)}, ${esc(S.so[x.k].kind)})</span></div>`).join('')}</div>`, `${L.length}칸 해제`);
+  if (!ok) return;
+  const at = Date.now(), by = S.user.email || '';
+  await Promise.all(L.map(async x => {           // 한 칸 해제(soSave)와 같은 방식으로 칸마다
+    await db.ref(`${PATH.so}/${S.so[x.k].id}`).set(null);
+    await db.ref(`${PATH.log}/${today()}/so${uid()}`).set({at, by, type: '품절표시', product: x.p, color: x.c, size: x.s, before: x.stock, after: x.stock, delta: 0, memo: '품절 해제 (여러 칸 한 번에)'});
+  }));
+  SEL.m = {}; SEL.on = false; toast(`${L.length}칸 품절 표시를 풀었어요`); renderHome();
 }
 function cardHtml({p, s}) {
   const sizes = sizesOf(p), st = S.status !== 'all' ? STATUS[S.status].match : null, pi = S.inv.indexOf(p);
@@ -644,7 +700,8 @@ function cardHtml({p, s}) {
     return `<tr><td class="cname">${esc(c.color)}</td>` + sizes.map(sz => {
       const z = by[sz]; if (!z) return '<td class="c none">·</td>';
       const i = cellInfo(p.name, c.color, z), dim = st && !st(i.lv) ? ' dim' : '';
-      return `<td class="c ${i.lv}${dim}" data-cell="${pi}" data-color="${esc(c.color)}" data-size="${esc(sz)}"><div class="n">${fmt(i.stock)}</div><div class="d">${esc(cellText(i))}</div>${i.plan ? `<span class="pl">예정 +${fmt(i.plan)}</span>` : ''}</td>`;
+      const sl = SEL.on ? (i.so ? (SEL.m[key(p.name, c.color, sz)] ? ' pick sel' : ' pick') : ' nopick') : '';   // 12/4: 골라서 품절 해제
+      return `<td class="c ${i.lv}${dim}${sl}" data-cell="${pi}" data-color="${esc(c.color)}" data-size="${esc(sz)}"><div class="n">${fmt(i.stock)}</div><div class="d">${esc(cellText(i))}</div>${i.plan ? `<span class="pl">예정 +${fmt(i.plan)}</span>` : ''}</td>`;
     }).join('') + '</tr>';
   }).join('');
   const b = s.cnt;
@@ -652,7 +709,7 @@ function cardHtml({p, s}) {
     (b.low + b.last) && `<span class="badge low">곧 떨어짐 ${b.low + b.last}</span>`, b.out && `<span class="badge out">품절 ${b.out}</span>`].filter(Boolean).join(' ');
   return `<section class="card"><div class="chead"><span class="pname">${esc(norm(p.name))}</span><span class="cat">${esc(p.cat || '기타')}</span>${badges}
     <div class="stats"><span>재고 <b>${fmt(s.total)}</b></span><span>2주 판매 <b>${fmt(s.sold)}</b></span>
-    <button class="btn sm" data-count="${pi}">재고조사</button><button class="btn sm" data-recv="${pi}">입고</button></div></div>
+    ${SEL.on && soCells(p).length ? `<button class="btn sm" data-selp="${pi}">이 상품 품절 전부 선택</button>` : ''}<button class="btn sm" data-count="${pi}">재고조사</button><button class="btn sm" data-recv="${pi}">입고</button></div></div>
     <div class="mx"><table class="g"><thead><tr><th class="col">색상＼사이즈</th>${sizes.map(z => `<th>${esc(z)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div></section>`;
 }
 
@@ -1561,6 +1618,7 @@ function drawDocs() {
       <div class="pad" style="padding-bottom:4px">
         ${d.warns.length ? d.warns.map(w => `<div class="warnbox">⚠ ${esc(w)}</div>`).join('') : (/^(사진|PDF|엑셀)/.test(d.source) && use.length ? '<div class="okbox">✓ 서류에 적힌 합계와 맞아요</div>' : '')}
         ${d.skipped.length ? `<div class="muted" style="font-size:12.5px">숫자를 못 찾은 줄: ${d.skipped.map(esc).join(' / ')}</div>` : ''}
+        ${(() => { const L = autoSoList(use); return L.length ? `<div class="okbox">입고로 저장하면 키엘노엘 품절 표시 <b>${L.length}칸</b>이 풀려요: ${L.map(x => esc(`${x.p} ${x.c} ${x.s}`)).join(', ')}</div>` : ''; })()}
         ${newp.length ? `<div class="box" style="margin:8px 0"><b>회사 상품에 없는 이름 ${newp.length}개</b> — 있는 상품이면 위 <b>🏷️ 이름 가르치기</b>에서 고르세요. 정말 새 상품일 때만 여기서 탭을 고르세요. 안 고르면 그 줄은 빼요.${newp.map(n => `<div class="row" style="margin-top:6px"><b style="min-width:120px">${esc(n)}</b><select data-rdnp="${di}|${esc(n)}"><option value="">(안 넣음)</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select></div>`).join('')}</div>` : ''}
         ${(d.notes || []).map(t => `<div class="box" style="margin:6px 0;font-size:12.5px">📦 ${esc(t)}</div>`).join('')}
         ${nmLearnHtml(d, di)}
@@ -1832,7 +1890,14 @@ document.addEventListener('click', e => {
   if (e.target.closest('[data-more]')) { S.limit += 40; renderHome(); return; }
   const cb = e.target.closest('[data-count]'); if (cb) { CNT.name = S.inv[+cb.dataset.count].name; CNT.vals = {}; CNT.pi = +cb.dataset.count; go('count'); return; }
   const rb = e.target.closest('[data-recv]'); if (rb) { ONE.name = S.inv[+rb.dataset.recv].name; ONE.vals = {}; RT = 'one'; setRT(); go('recv'); return; }
-  const td = e.target.closest('td.c[data-cell]'); if (td) { openCell(+td.dataset.cell, td.dataset.color, td.dataset.size); return; }
+  const sp = e.target.closest('[data-selp]'); if (sp) { selAdd(soCells(S.inv[+sp.dataset.selp])); return; }
+  const td = e.target.closest('td.c[data-cell]');
+  if (td && SEL.on) {             // 12/4: 고르기 중에는 창 대신 체크
+    const p = S.inv[+td.dataset.cell], x = p && soCells(p).find(y => y.k === key(p.name, td.dataset.color, td.dataset.size));
+    if (!x) { toast('품절 표시가 없는 칸이에요'); return; }
+    if (SEL.m[x.k]) delete SEL.m[x.k]; else SEL.m[x.k] = x; renderHome(); return;
+  }
+  if (td) { openCell(+td.dataset.cell, td.dataset.color, td.dataset.size); return; }
   const da = e.target.closest('#d-acts button'); if (da) { D.act = D.act === da.dataset.a ? '' : da.dataset.a; drawCell(); return; }
   const rt = e.target.closest('[data-rt]'); if (rt) { RT = rt.dataset.rt; setRT(); if (RT === 'one') renderRecvOne(); return; }
   if (e.target.closest('[data-goplan]')) { RT = 'plan'; setRT(); go('recv'); return; }
