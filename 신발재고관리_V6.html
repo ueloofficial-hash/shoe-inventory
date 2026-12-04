@@ -323,7 +323,7 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
   <section id="v-out" class="hidden">
     <h2>🚚 출고</h2>
     <div id="out-read-slot"></div>
-    <div style="margin:18px 0 6px"><b>주문 파일로 계산</b> <span class="muted">(이 PC 에서만)</span></div>
+    <div style="margin:18px 0 6px"><b>주문 파일로 계산</b> <span class="muted">(1.배송 폴더가 있는 PC 의 크롬에서 · 서버 필요 없음)</span></div>
     <p class="desc">수집·보내기 BAT 가 만든 주문 파일을 읽어서, 그날 나간 만큼 재고에서 빼요. <b>언제 눌러도, 몇 번 눌러도 괜찮아요.</b> 이미 뺀 건 다시 안 빼고 <b>달라진 만큼만</b> 고쳐요 (새 주문은 더 빼고, 미송·[취소]는 되돌려요).</p>
     <div class="card pad">
       <div class="row">
@@ -331,6 +331,7 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
         <button class="btn pri" id="out-calc" onclick="outCalc()">출고 계산하기</button>
       </div>
       <div class="muted" id="out-state" style="margin-top:8px"></div>
+      <div id="out-dirs" style="margin-top:8px"></div>
     </div>
     <div id="out-prev"></div>
   </section>
@@ -1769,6 +1770,7 @@ async function renderOut() {
   $('out-state').innerHTML = n ? `이 날 V6 에서 이미 뺀 것: <b>${Object.keys(m).length}칸 ${fmt(n)}켤레</b> (${esc(v.stage || '')}, ${v.at ? hhmm(v.at) : ''} ${esc((v.by || '').split('@')[0])})${v.pending ? ' · <b style="color:var(--bad,#c00)">⚠ 지난번 반영이 중간에 끊겼어요. 사장님 확인 필요</b>' : ''}`
     : '이 날은 아직 V6 에서 뺀 출고가 없어요.';
   if (OUT.r && OUT.r.date !== ymd2(day)) { OUT.r = null; $('out-prev').innerHTML = ''; }
+  ocDirsUi();
 }
 async function outCalc() {
   if (OUT.busy) return;
@@ -1776,12 +1778,16 @@ async function outCalc() {
   OUT.busy = true; btn.disabled = true; btn.textContent = '계산 중… (30초~1분)'; $('out-prev').innerHTML = '';
   try {
     let r;
-    // 12/3 사용자: 기준 재고 = 지금 V6 재고 + 이 날 이미 뺀 것 (= 그날 출고 전 재고) → 서버로 같이 보냄
+    // 12/4 사용자: 서버 없이 크롬 안에서 계산 → 폴더 허락은 누른 순간 먼저 받음 (크롬이 '클릭 직후'에만 물어볼 수 있음)
+    let dirs;
+    try { dirs = await ocDirsReady(); }
+    catch (e) { $('out-prev').innerHTML = `<div class="card pad"><div class="warnbox">⚠ ${esc(e.message || String(e))}</div></div>`; ocDirsUi(); return; }
+    // 12/3 사용자: 기준 재고 = 지금 V6 재고 + 이 날 이미 뺀 것 (= 그날 출고 전 재고) → 계산에 같이 넘김
     const {m: done} = await outApplied(day);
     const base = JSON.parse(JSON.stringify(S.inv || [])).filter(Boolean);
     base.forEach(p => (p.colors || []).forEach(c => (c.sizes || []).forEach(z => { const a = done[key(p.name, c.color, z.size)]; if (a) z.stock = (+z.stock || 0) + a.q; })));
-    try { const res = await fetch(`/api/chulgo?date=${encodeURIComponent(ymd2(day))}`, {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({products: base, at: Date.now(), by: (S.user && S.user.email) || ''})}); r = await res.json(); }
-    catch (e) { r = {ok: false, err: '출고 계산 서버에 연결이 안 돼요. 이 PC 에서 "V6_열기.bat" 로 V6 를 열어 주세요.'}; }
+    try { r = await ocCalc(ymd2(day), {products: base, at: Date.now(), by: (S.user && S.user.email) || ''}, dirs, t => { btn.textContent = t; }); }
+    catch (e) { r = {ok: false, err: '출고 계산 중 오류: ' + (e && e.message || e)}; }
     if (!r.ok) { $('out-prev').innerHTML = `<div class="card pad"><div class="warnbox">⚠ ${esc(r.err)}</div>${r.log ? `<pre class="muted" style="white-space:pre-wrap;font-size:12px">${esc(r.log)}</pre>` : ''}</div>`; return; }
     OUT.r = r; await outShow();
   } finally { OUT.busy = false; btn.disabled = false; btn.textContent = '출고 계산하기'; }
@@ -1867,6 +1873,248 @@ async function outRefresh() {          // 12/3: 메인 화면 [🔄 오늘 출�
   await renderOut(); await outCalc();
 }
 $('out-date') && ($('out-date').onchange =() => { OUT.r = null; $('out-prev').innerHTML = ''; renderOut(); });
+
+/* ════════ 12/4 사용자: 출고 계산을 서버 없이 크롬 안에서 ════════
+   - 크롬 안 파이썬(Pyodide)으로 지금 쓰는 출고차감.py 를 그대로 돌림 (새로 짜지 않음 → 결과 같음)
+   - 주문 파일은 '1.배송' 폴더 + NAS 'G마켓 ★전체통합' 폴더를 한 번 연결해 두고 읽음 (크롬이 기억)
+   - 그날 필요한 파일만 읽고, 결과(차감기록·출고차감 xlsx·미송대기 장부·미송스냅샷·V6기준재고)만 테스트\출고차감 에 다시 씀
+   - V6서버.py 의 chulgo() 와 같은 규칙 (지난 날짜 + 다음 날 보내기 BAT 돌았으면 다시 안 돌리고 저장된 결과)
+   - 재고(Firebase)·구글시트에는 안 씀. 실제 차감은 지금처럼 [반영하기] 버튼 */
+const OC = {py: null, loading: null, W: '/w/1.배송', GM: '/w/gm'};
+const OC_DIRS = {
+  root: {label: '1.배송 폴더', mode: 'readwrite', hint: '바탕화면 ★☆★☆ 안의 "1.배송" 폴더'},
+  gm: {label: 'G마켓 폴더 (NAS)', mode: 'read', hint: 'Z: → 건백 → G마켓 스타배송 → "★전체통합" 폴더'}
+};
+function ocIdb() { return new Promise((ok, no) => { const q = indexedDB.open('v6-폴더', 1); q.onupgradeneeded = () => q.result.createObjectStore('h'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); }); }
+async function ocGet(k) { const d = await ocIdb(); return new Promise(ok => { const q = d.transaction('h').objectStore('h').get(k); q.onsuccess = () => ok(q.result || null); q.onerror = () => ok(null); }); }
+async function ocSet(k, v) { const d = await ocIdb(); return new Promise((ok, no) => { const t = d.transaction('h', 'readwrite'); t.objectStore('h').put(v, k); t.oncomplete = () => ok(); t.onerror = () => no(t.error); }); }
+async function ocHas(dir, name, kind) { try { return kind === 'file' ? !!(await dir.getFileHandle(name)) : !!(await dir.getDirectoryHandle(name)); } catch (e) { return false; } }
+async function ocCheck(k, h) {      // 엉뚱한 폴더를 고르면 막음
+  if (k === 'root') return (await ocHas(h, '★재고연동')) && (await ocHas(h, '★전체')) ? '' : '"1.배송" 폴더가 아니에요 (안에 ★재고연동·★전체 폴더가 있어야 해요)';
+  if (h.name !== '★전체통합') return '"★전체통합" 폴더가 아니에요 (NAS → 건백 → G마켓 스타배송 → ★전체통합)';
+  for await (const n of h.keys()) if (n.includes('★G마켓 통합')) return '';
+  return '이 폴더에 "★G마켓 통합" 파일이 없어요. NAS 의 G마켓 스타배송 → ★전체통합 폴더인지 확인해 주세요';
+}
+async function ocPick(k) {
+  if (!window.showDirectoryPicker) { toast('이 브라우저는 폴더 연결이 안 돼요. 크롬(또는 엣지)으로 열어 주세요', true); return; }
+  let h; try { h = await showDirectoryPicker({id: 'v6' + k, mode: OC_DIRS[k].mode}); } catch (e) { return; }   // 취소
+  const bad = await ocCheck(k, h);
+  if (bad) { toast(bad, true); return; }
+  await ocSet(k, h); toast(OC_DIRS[k].label + ' 연결됨'); ocDirsUi();
+}
+async function ocPerm(k, ask) {      // → 허락된 폴더 또는 null
+  const h = await ocGet(k); if (!h) return null;
+  const o = {mode: OC_DIRS[k].mode};
+  let p = await h.queryPermission(o);
+  if (p !== 'granted' && ask) { try { p = await h.requestPermission(o); } catch (e) { p = 'denied'; } }
+  return p === 'granted' ? h : null;
+}
+async function ocDirsReady() {
+  if (!window.showDirectoryPicker) throw new Error('이 브라우저는 폴더 연결이 안 돼요. 크롬(또는 엣지)으로 열어 주세요');
+  const out = {};
+  for (const k of ['root', 'gm']) {
+    if (!(await ocGet(k))) throw new Error(`먼저 아래 [${OC_DIRS[k].label} 연결] 을 눌러 주세요 (${OC_DIRS[k].hint})`);
+    out[k] = await ocPerm(k, true);
+    if (!out[k]) throw new Error(`${OC_DIRS[k].label} 사용을 허락하지 않았어요. [출고 계산하기] 를 다시 누르고 "허용" 을 눌러 주세요`);
+  }
+  return out;
+}
+async function ocDirsUi() {
+  const el = $('out-dirs'); if (!el) return;
+  if (!window.showDirectoryPicker) { el.innerHTML = '<span class="pill warn">이 브라우저는 출고 계산이 안 돼요 → 크롬으로 열어 주세요</span>'; return; }
+  const rows = [];
+  for (const k of ['root', 'gm']) {
+    const h = await ocGet(k); const ok = h && (await h.queryPermission({mode: OC_DIRS[k].mode})) === 'granted';
+    rows.push(`<div style="margin:3px 0">📁 ${OC_DIRS[k].label}: ${h ? `<b>${esc(h.name)}</b> ${ok ? '<span class="pill good">연결됨</span>' : '<span class="muted">(계산 누를 때 "허용" 한 번)</span>'}` : '<span class="pill warn">아직 연결 안 함</span>'}
+      <button class="btn" style="padding:2px 10px;font-size:12px" onclick="ocPick('${k}')">${h ? '다시 고르기' : OC_DIRS[k].label + ' 연결'}</button>${h ? '' : ` <span class="muted">${esc(OC_DIRS[k].hint)}</span>`}</div>`);
+  }
+  el.innerHTML = rows.join('');
+}
+async function ocPyLoad(say) {
+  if (OC.py) return OC.py;
+  if (!OC.loading) OC.loading = (async () => {
+    say && say('계산 도구 받는 중… (처음 한 번 10~20초)');
+    if (!window.loadPyodide) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js'; s.onload = ok; s.onerror = () => no(new Error('계산 도구(Pyodide)를 못 받았어요. 인터넷을 확인해 주세요')); document.head.appendChild(s); });
+    const py = await loadPyodide();
+    await py.loadPackage('micropip');
+    await py.runPythonAsync("import micropip\nawait micropip.install('openpyxl==3.1.5')");    // PC 와 같은 판
+    py.runPython(OC_DRIVER);
+    OC.py = py; return py;
+  })().catch(e => { OC.loading = null; throw e; });
+  return OC.loading;
+}
+const ocPlus = (d, n) => { const [y, m, dd] = d.split('.').map(Number); const t = new Date(2000 + y, m - 1, dd + n); return `${String(t.getFullYear()).slice(2)}.${String(t.getMonth() + 1).padStart(2, '0')}.${String(t.getDate()).padStart(2, '0')}`; };
+async function ocSub(h, path) { let d = h; for (const p of path.split('/').filter(Boolean)) { try { d = await d.getDirectoryHandle(p); } catch (e) { return null; } } return d; }
+async function ocList(d) { const out = []; if (d) for await (const [n, x] of d.entries()) out.push([n, x]); return out; }
+async function ocPut(py, dst, fh, empty) {
+  const f = await fh.getFile();
+  const data = empty ? new Uint8Array(0) : new Uint8Array(await f.arrayBuffer());
+  py.FS.mkdirTree(dst.slice(0, dst.lastIndexOf('/'))); py.FS.writeFile(dst, data);
+  const t = f.lastModified || Date.now(); py.FS.utime(dst, t, t);
+}
+async function ocLoad(py, dirs, date) {     // 그날 계산에 쓰는 파일만 크롬 안으로 (출고차감.py 가 읽는 것과 같은 목록)
+  const W = OC.W, R = dirs.root;
+  const rbad = await ocCheck('root', R); if (rbad) throw new Error(rbad);
+  py.runPython("import shutil; shutil.rmtree('/w', ignore_errors=True)");
+  py.FS.mkdirTree(W + '/★재고연동/테스트/출고차감/미송스냅샷'); py.FS.mkdirTree(OC.GM); py.FS.mkdirTree(W + '/★전체/logs_send');
+  for (const [n, x] of await ocList(await ocSub(R, '★재고연동')))
+    if (x.kind === 'file' && (/\.py$/.test(n) || n === '매칭규칙.json')) await ocPut(py, `${W}/★재고연동/${n}`, x);
+  py.FS.writeFile(`${W}/★재고연동/재고데이터_백업_V6.json`, '{"products": []}');   // 이름만 필요 (기준 재고는 V6 재고로 바꿔 씀)
+  for (const [n, x] of await ocList(await ocSub(R, '★재고연동/테스트/출고차감'))) {
+    if (x.kind === 'file' && (n === '미송대기.json' || n.startsWith(`차감기록_${date}_`) || n === `출고차감_${date}.xlsx`)) await ocPut(py, `${W}/★재고연동/테스트/출고차감/${n}`, x);
+    if (x.kind === 'directory' && n === '미송스냅샷')      // 이미 있는 사본은 이름만 (다시 안 복사하게)
+      for (const [n2, x2] of await ocList(x)) if (x2.kind === 'file') await ocPut(py, `${W}/★재고연동/테스트/출고차감/미송스냅샷/${n2}`, x2, true);
+  }
+  const J = await ocSub(R, '★전체'), jn = await ocList(J);
+  const want = new Set(['등록용', '등록전2', '등록전3'].map(t => `${date} ★전체 통합 ${t}.xlsx`));
+  const lo = ocPlus(date, 1), hi = ocPlus(date, 5);
+  const prev2 = jn.map(([n]) => n).filter(n => /^.{2}\..{2}\..{2} ★전체 통합 등록전2\.xlsx$/.test(n) && n.slice(0, 8) < date).sort().pop();
+  for (const [n, x] of jn) {
+    if (x.kind !== 'file') continue;
+    const ms = n.includes('★전체 통합 미송 등록용') && n.endsWith('.xlsx') && !n.startsWith('~$') && (n.slice(0, 8) === date || (lo <= n.slice(0, 8) && n.slice(0, 8) <= hi));
+    if (want.has(n) || ms || n === prev2) await ocPut(py, `${W}/★전체/${n}`, x);
+  }
+  for (const [n, x] of await ocList(await ocSub(J, 'logs_send'))) if (x.kind === 'file') await ocPut(py, `${W}/★전체/logs_send/${n}`, x, true);   // 이름만 (보내기 했는지)
+  const pd = prev2 ? prev2.slice(0, 8) : '';
+  const EZ = await ocSub(R, '3.이지웰/★전체통합');
+  for (const d of [date, pd].filter(Boolean)) { const n = `${d} ★이지웰 통합 등록전2.xlsx`; try { await ocPut(py, `${W}/3.이지웰/★전체통합/${n}`, await EZ.getFileHandle(n)); } catch (e) {} }
+  const YU = await ocSub(R, '4.이유몰');
+  for (const n of [`${date} 이유몰 등록용.csv`, `${date} 이유몰 등록전.xlsx`]) { try { await ocPut(py, `${W}/4.이유몰/${n}`, await YU.getFileHandle(n)); } catch (e) {} }
+  for (const sub of ['알리 키엘노엘', '알리 유엘로'])
+    for (const [n, x] of await ocList(await ocSub(R, '9.알리익스프레스/' + sub)))
+      if (x.kind === 'file' && n.startsWith(date + ' ') && n.endsWith('등록전.xlsx')) await ocPut(py, `${W}/9.알리익스프레스/${sub}/${n}`, x);
+  const gn = `${date} ★G마켓 통합 등록용.xlsx`;
+  const gbad = await ocCheck('gm', dirs.gm).catch(e => e.message || String(e));   // NAS 끊김을 '그날 G마켓 없음' 으로 착각하지 않게
+  if (gbad) throw new Error('G마켓 폴더(NAS)를 못 읽어요 → NAS 연결 확인 후 다시 눌러 주세요. (' + gbad + ')');
+  try { await ocPut(py, `${OC.GM}/${gn}`, await dirs.gm.getFileHandle(gn)); } catch (e) { if (e.name !== 'NotFoundError') throw new Error('G마켓 폴더(NAS)를 못 읽어요. NAS 연결을 확인해 주세요: ' + e.message); }
+}
+async function ocSave(py, root, paths) {    // 바뀐 결과 파일만 1.배송 폴더에 다시 씀
+  for (const p of paths) {
+    const rel = p.slice(OC.W.length + 1).split('/'); let d = root;
+    for (const x of rel.slice(0, -1)) d = await d.getDirectoryHandle(x, {create: true});
+    const w = await (await d.getFileHandle(rel[rel.length - 1], {create: true})).createWritable();
+    await w.write(py.FS.readFile(p)); await w.close();
+  }
+}
+async function ocCalc(date, body, dirs, say) {     // → V6서버 /api/chulgo 와 같은 모양의 결과
+  const py = await ocPyLoad(say);
+  say && say('주문 파일 읽는 중…');
+  await ocLoad(py, dirs, date);
+  const need = JSON.parse(py.globals.get('oc_need')(date));
+  if (need.err) return {ok: false, err: need.err};
+  if (need.run) {
+    say && say('재고 시트 읽는 중… (10~20초)');
+    const urls = JSON.parse(py.globals.get('oc_urls')());
+    const got = await Promise.all(urls.map(async u => { const r = await fetch(u, {cache: 'no-store'}); if (!r.ok) throw new Error(`재고 시트를 못 읽었어요 (${r.status})`); return [u, new Uint8Array(await r.arrayBuffer())]; }));
+    const put = py.globals.get('oc_sheet'); got.forEach(([u, b]) => put(u, b)); put.destroy();
+  }
+  say && say('계산 중… (30초~1분)');
+  const r = JSON.parse(py.globals.get('oc_calc')(date, JSON.stringify(body), !!need.run));
+  if (r.ok && r._changed && r._changed.length) {
+    try { await ocSave(py, dirs.root, r._changed); }
+    catch (e) { return {ok: false, err: '계산은 됐지만 결과 파일을 1.배송 폴더에 못 저장했어요 (반영 막음): ' + e.message}; }
+  }
+  delete r._changed;
+  return r;
+}
+// 크롬 안 파이썬: V6서버.py 의 chulgo()/latest_record()/sent_after()/read_xlsx() 를 그대로 옮김 + 출고차감.main() 을 같은 자리에서 돌림
+const OC_DRIVER = String.raw`
+import sys, os, io, json, re, contextlib, traceback, urllib.request
+from datetime import datetime
+from pathlib import Path
+ROOT = Path('/w/1.배송'); BASE = ROOT / '★재고연동'; OUT = BASE / '테스트' / '출고차감'; SEND_LOGS = ROOT / '★전체' / 'logs_send'
+MODS = ('출고차감', 'lib_재고', '매칭', '변환표', '품명매핑_자동채우기', '재고매핑_탭추가')
+SHEET = {}
+class _Resp(io.BytesIO):
+    def __enter__(self): return self
+    def __exit__(self, *a): self.close()
+def _urlopen(url, timeout=None, *a, **k):
+    u = url if isinstance(url, str) else url.full_url
+    if u not in SHEET:
+        raise OSError('재고 시트를 미리 못 받은 주소: ' + u)
+    return _Resp(SHEET[u])
+urllib.request.urlopen = _urlopen
+def _fresh():
+    for m in MODS:
+        sys.modules.pop(m, None)
+    if str(BASE) not in sys.path:
+        sys.path.insert(0, str(BASE))
+def oc_sheet(u, b):
+    SHEET[u] = bytes(b.to_py())
+def oc_urls():
+    SHEET.clear(); _fresh()
+    import lib_재고 as L
+    u = [f"https://docs.google.com/spreadsheets/d/{L.SHEET_ID}/export?format=csv&gid={g}" for g in L.STOCK_TABS.values()]
+    return json.dumps(u + [f"https://docs.google.com/spreadsheets/d/{L.SHEET_ID}/export?format=xlsx"])
+def latest_record(date):
+    for st in ("2차", "1차"):
+        f = OUT / f"차감기록_{date}_{st}.json"
+        if f.exists():
+            return st, json.loads(f.read_text(encoding="utf-8")), f
+    return None, None, None
+def sent_after(date):
+    d = datetime.strptime(date, "%y.%m.%d").strftime("%Y-%m-%d")
+    return any(f.name[:10] > d for f in SEND_LOGS.glob("????-??-??_*_send.txt"))
+def read_xlsx(date):
+    import openpyxl
+    f = OUT / f"출고차감_{date}.xlsx"
+    if not f.exists():
+        return {}, [], []
+    wb = openpyxl.load_workbook(f, read_only=True)
+    summ = {str(r[0]): r[1] for r in wb["요약"].iter_rows(values_only=True) if r and r[0]}
+    warns = [[str(v or "") for v in r] for r in list(wb["⚠ 경고"].iter_rows(values_only=True))[1:] if r and r[0] is not None]
+    detail = list(wb["주문별 확인"].iter_rows(values_only=True))
+    rows = [[str(v if v is not None else "") for v in r] for r in detail[1:] if r and r[0] is not None]
+    return summ, warns, rows
+def oc_need(date):
+    if not re.fullmatch(r"\d\d\.\d\d\.\d\d", date):
+        return json.dumps({"err": "날짜 형식이 이상해요: " + date})
+    today = datetime.now().strftime("%y.%m.%d")
+    if date > today:
+        return json.dumps({"err": "아직 오지 않은 날짜예요"})
+    return json.dumps({"run": date == today or not sent_after(date)})
+def _mt():
+    return {str(p): p.stat().st_mtime for p in OUT.rglob("*") if p.is_file()}
+def oc_calc(date, body, run):
+    before = _mt()
+    ran, log = False, ""
+    if run:
+        v6 = json.loads(body) if body else None
+        if not (isinstance(v6, dict) and isinstance(v6.get("products"), list) and v6["products"]):
+            v6 = None
+        os.environ.pop("V6_BASE_FILE", None)
+        if v6:
+            bf = OUT / f"V6기준재고_{date}.json"
+            bf.write_text(json.dumps(v6, ensure_ascii=False), encoding="utf-8")
+            os.environ["V6_BASE_FILE"] = str(bf)
+        _fresh()
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                import 출고차감 as C
+                C.GMARKET_FOLDER = Path('/w/gm')
+                sys.argv = ["출고차감.py", date]
+                C.main()
+        except BaseException:
+            log = buf.getvalue()[-3000:] + traceback.format_exc()[-2000:]
+            return json.dumps({"ok": False, "err": "출고 계산 프로그램 오류", "log": log}, ensure_ascii=False)
+        log = buf.getvalue()[-3000:]
+        ran = True
+    stage, rec, f = latest_record(date)
+    if rec is None:
+        return json.dumps({"ok": False, "err": "그날 출고 계산 결과가 없어요 (주문 파일이 없거나 수집 전)", "log": log}, ensure_ascii=False)
+    summ, warns, rows = read_xlsx(date)
+    no_res = summ.get("★ 결과가 하나도 없는 주문 줄 (0이어야 누락 없음)", 0)
+    cells = [k.split("|") + [v] for k, v in rec.items() if v]
+    after = _mt()
+    changed = [p for p, t in after.items() if before.get(p) != t]
+    return json.dumps({"ok": True, "date": date, "stage": stage, "ran": ran, "file": f.name,
+            "at": datetime.fromtimestamp(f.stat().st_mtime).strftime("%H:%M:%S"),
+            "cells": cells, "total": sum(c[3] for c in cells), "warns": warns, "noResult": no_res,
+            "excluded": summ.get("제외 수량 (스타포스 등)", 0), "cancelled": summ.get("취소 수량 (미송 파일 [취소], 차감 안 함)", 0),
+            "pending": summ.get("미송 수량 (다음 영업일에 나감, 오늘 안 뺌)", 0), "lines": len(rows), "log": log[-1500:],
+            "base": "V6 지금 재고" if (ran and os.environ.get("V6_BASE_FILE")) else "저장된 사본", "_changed": changed}, ensure_ascii=False, default=str)
+`;
 
 /* ════════ 메뉴 / 이벤트 ════════ */
 function go(v) {
