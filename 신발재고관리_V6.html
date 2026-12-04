@@ -1067,15 +1067,52 @@ function parseText(txt) {
   const PAIR = /(\d{3}|XXL|XL|FREE|S|M|L)\s*(?:[\/:×xX*＊=]|-(?=\s*\d))\s*(\d{1,5})(?!\d)/gi;
   const PAIR2 = /(\d{3})\s+(\d{1,5})\s*(?:개|족|켤레|ea|EA)/g;
   const bareC = c => compact(c).replace(/\(.*?\)|[남여]/g, '');
+  // 12/4 사용자: 사이즈 생략 숫자 줄 — "106 블랙" 다음 줄 "0 40 20 120 160 / 140 200 80 100 80 60" = 230 235 240 245 250 / 255 260 265 270 275 280
+  //   "/" 뒤에 "260/20" 처럼 사이즈/수량 짝을 써도 됨. 개수가 안 맞으면 추측하지 않고 경고만 (안 넣음)
+  const SZ5 = ['230', '235', '240', '245', '250'], SZ6 = ['255', '260', '265', '270', '275', '280'];
+  let prevLine = '';
+  const shortRow = line => {
+    const tk = line.replace(/\s*\/\s*(?=\d{3}\s*\/)/g, ' / ').split(/\s+/).filter(Boolean);
+    if (!tk.every(t => /^\d{1,5}$/.test(t) || t === '/' || /^\d{3}\/\d{1,5}$/.test(t))) return null;
+    if (tk.filter(t => /^\d{1,5}$/.test(t)).length < 5) return null;
+    const sl = tk.indexOf('/'), A = sl < 0 ? tk : tk.slice(0, sl), B = sl < 0 ? [] : tk.slice(sl + 1);
+    const out = [], bad = msg => ({bad: msg});
+    if (A.some(t => !/^\d{1,5}$/.test(t))) return bad('"/" 앞에는 숫자만 적어야 해요');
+    if (sl < 0) { if (A.length !== 11) return bad(`숫자가 ${A.length}개예요 (230~280 = 11개여야 해요)`); A.forEach((q, i) => out.push([[...SZ5, ...SZ6][i], +q])); return {out}; }
+    if (A.length !== 5) return bad(`"/" 앞 숫자가 ${A.length}개예요 (230~250 = 5개여야 해요)`);
+    A.forEach((q, i) => out.push([SZ5[i], +q]));
+    const bareB = B.filter(t => /^\d{1,5}$/.test(t)), pairB = B.filter(t => t.includes('/'));
+    if (bareB.length && pairB.length) return bad('"/" 뒤에 숫자만 쓴 것과 사이즈/수량 짝이 섞여 있어요');
+    if (bareB.length && bareB.length !== 6) return bad(`"/" 뒤 숫자가 ${bareB.length}개예요 (255~280 = 6개여야 해요)`);
+    bareB.forEach((q, i) => out.push([SZ6[i], +q]));
+    pairB.forEach(t => { const [s, q] = t.split('/'); out.push([s, +q]); });
+    return {out};
+  };
   for (const line of lines) {
+    const sr = shortRow(line);
+    if (sr) {
+      if (prevLine) { const ph = prevLine.replace(/[,·]/g, ' ').trim(); pickHead(ph, compact(ph)); if (doc.skipped[doc.skipped.length - 1] === prevLine) doc.skipped.pop(); prevLine = ''; }
+      if (!cur || cur.unknown) { doc.skipped.push(line + '  ← 바로 위 줄에서 상품명을 못 찾음 (예: "106 블랙")'); continue; }
+      if (sr.bad) { doc.warns.push(`"${norm(cur.name)} ${curColor}" 숫자 줄: ${sr.bad} → 안 넣었어요. 글을 확인해 주세요.`); continue; }
+      if (!curColor) { doc.warns.push(`"${norm(cur.name)}" 숫자 줄: 색상을 못 찾았어요 → 안 넣었어요.`); continue; }
+      sr.out.filter(([, q]) => q > 0).forEach(([s, q]) => { doc.rows.push({name: norm(cur.name), color: curColor, size: s, qty: q}); if (grp) grp.got += q; });
+      continue;
+    }
     let all = [...line.matchAll(PAIR)];
     if (!all.length) all = [...line.matchAll(PAIR2)];
     if (!all.length) {
       const gm = line.match(/^(.*?\S)\s+(\d{1,5})\s*(?:개|족|켤레)\s*$/);
-      if (gm) { grp = {name: gm[1], want: +gm[2], got: 0}; groups.push(grp); cur = null; curColor = ''; if (!doc.title) doc.title = line.slice(0, 40); continue; }
+      if (gm) { grp = {name: gm[1], want: +gm[2], got: 0}; groups.push(grp); cur = null; curColor = ''; if (!doc.title) doc.title = line.slice(0, 40); prevLine = ''; continue; }
+      prevLine = line;
       if (!doc.title) doc.title = line.slice(0, 40); else doc.skipped.push(line); continue;
     }
+    prevLine = '';
     const head = line.slice(0, all[0].index).replace(/[,·]/g, ' ').trim(), hc = compact(head);
+    pickHead(head, hc);
+    if (!cur) { doc.skipped.push(line + '  ← 상품명을 못 찾음'); continue; }
+    for (const m of all) { doc.rows.push({name: norm(cur.name), color: curColor, size: m[1].toUpperCase(), qty: +m[2]}); if (grp) grp.got += +m[2]; }
+  }
+  function pickHead(head, hc) {
     // 이어지는 색상 줄 (12/1): 위 상품의 색상으로 시작하면 같은 상품의 다른 색상  예) "101 블랙 230/7 …" 다음 줄 "화이트 230/1 …"
     const contColor = hc && cur && !cur.unknown && (cur.colors || []).find(c => compact(c.color) === hc || bareC(c.color) === hc);
     if (contColor) curColor = contColor.color;
@@ -1095,8 +1132,6 @@ function parseText(txt) {
         cur = {name: w.length > 1 ? w.slice(0, -1).join(' ') : head, unknown: true}; curColor = w.length > 1 ? w[w.length - 1] : '';
       }
     }
-    if (!cur) { doc.skipped.push(line + '  ← 상품명을 못 찾음'); continue; }
-    for (const m of all) { doc.rows.push({name: norm(cur.name), color: curColor, size: m[1].toUpperCase(), qty: +m[2]}); if (grp) grp.got += +m[2]; }
   }
   if (!doc.title) doc.title = (lines[0] || '카톡').slice(0, 40);
   groups.filter(g => g.got !== g.want).forEach(g => doc.warns.push(`"${g.name}" 줄에는 ${fmt(g.want)}개라고 적혀 있는데, 그 아래를 더하면 ${fmt(g.got)}개예요. 글을 확인해 주세요.`));
@@ -1424,6 +1459,33 @@ function gridToRows(aoa, sn, doc) {
   const sz = H.map((t, j) => isSize(t) ? j : -1).filter(j => j >= 0);
   const num = t => { const v = t.replace(/[,\s]/g, ''); return /^-?\d+$/.test(v) ? +v : null; };
   let name = '', color = '', sum = 0;
+  // 12/4 사용자: 패킹리스트 ('구분' 칸에 정박스·솔리드박스·낱족·합계) → 상품마다 '합계' 줄만 읽음, 맨 아래 '총계' 와 맞춰 봄
+  const gc = H.findIndex(t => /^구\s*분$/.test(t));
+  const pk = gc >= 0 && aoa.slice(h + 1).some(r => /^합\s*계$/.test(cell(r, gc)));
+  if (pk) {
+    for (let i = h + 1; i < aoa.length; i++) {
+      const r = aoa[i]; if (!r) continue;
+      const n = cell(r, nc), c = cc >= 0 ? cell(r, cc) : '', g = cell(r, gc);
+      const qs = sz.map(j => [H[j], num(cell(r, j))]).filter(([, q]) => q);
+      if (/^(총\s*계|총\s*합\s*계|합\s*계)$/.test(n)) {             // 맨 아래 총계 줄
+        const t = qs.reduce((a, [, q]) => a + q, 0);
+        if (t !== sum) doc.warns.push(`[${sn}] 서류 총계 ${t}켤레인데, 상품별 '합계' 줄을 더하면 ${sum}켤레예요. 확인해 주세요.`);
+        continue;
+      }
+      if (n || /^정\s*박\s*스$/.test(g)) { name = n; color = c; }  // 상품 묶음 시작 줄
+      else if (c) color = c;
+      if (!/^합\s*계$/.test(g) || !qs.length) continue;            // 박스수·솔리드·낱족 줄은 안 읽음
+      if (!name) { doc.skipped.push(`[${sn} ${i + 1}줄] 품명이 없는 묶음의 합계 줄`); continue; }
+      if (qs.some(([, q]) => q < 0)) { doc.skipped.push(`[${sn} ${i + 1}줄] ${name} ${color} ← 마이너스 수량`); continue; }
+      const s = qs.reduce((a, [, q]) => a + q, 0);
+      const tcP = tc >= 0 ? tc : H.findIndex(t => /^총\s*계$/.test(t));
+      const tot = tcP >= 0 ? num(cell(r, tcP)) : null;
+      if (tot !== null && tot !== s) doc.warns.push(`[${sn} ${i + 1}줄] ${name} ${color}: 합계 칸은 ${tot}인데 사이즈별로 더하면 ${s}예요.`);
+      qs.forEach(([size, q]) => doc.rows.push({name: norm(name), color: norm(color), size, qty: q}));
+      sum += s;
+    }
+    return true;
+  }
   for (let i = h + 1; i < aoa.length; i++) {
     const r = aoa[i]; if (!r) continue;
     const n = cell(r, nc), c = cc >= 0 ? cell(r, cc) : '';
