@@ -357,6 +357,8 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
       <div class="sumline" id="log-sum" style="margin-top:10px"></div>
     </div>
     <div class="card"><div class="tbox" id="log-list"></div></div>
+    <div class="card pad" id="sales-box"></div>
+    <div class="card pad" id="bak-box"></div>
   </section>
 
   <!-- ═══ 상품 ═══ -->
@@ -441,7 +443,7 @@ const firebaseConfig = {
 const ROOT = window.__V6_ROOT !== undefined ? window.__V6_ROOT : 'V6/';
 // 실시간 연결 (11/20): V5 원본 재고를 그대로 보여 줌. V6 에서는 원본에 절대 안 씀 (보기 전용)
 const LIVE = {on: window.__V6_LIVE !== undefined ? !!window.__V6_LIVE : false};   // 11/23 사장님: V5 말고 V6 자체 재고(V6/inventory)로
-const PATH = {inv: LIVE.on ? 'inventory' : ROOT + 'inventory', so: LIVE.on ? '품절표시' : ROOT + '품절표시', log: ROOT + '재고기록', sales: ROOT + '판매요약', plan: ROOT + '입고예정', cfg: ROOT + '설정', seen: ROOT + '읽은서류', nm: ROOT + '이름표'};
+const PATH = {inv: LIVE.on ? 'inventory' : ROOT + 'inventory', so: LIVE.on ? '품절표시' : ROOT + '품절표시', log: ROOT + '재고기록', sales: ROOT + '판매요약', plan: ROOT + '입고예정', cfg: ROOT + '설정', seen: ROOT + '읽은서류', nm: ROOT + '이름표', bak: ROOT + '백업', bakIdx: ROOT + '백업목록'};
 const AI_MODEL = 'claude-opus-5-5';
 const SDK_URL = 'https://esm.sh/@anthropic-ai/sdk@1.11.0';
 firebase.initializeApp(firebaseConfig);
@@ -509,7 +511,7 @@ function start() {
     S.updatedAt = v.updatedAt || 0;
     S.loaded = true; clearTimeout(timer);
     $('conn').textContent = LIVE.on ? '실시간 · V5 원본 (보기 전용)' : '실시간 연결'; $('conn').classList.remove('bad');
-    refresh();
+    refresh(); autoBackup();
   }, err => lockScreen('불러오기 실패: ' + err.message + ' (권한이 없는 계정일 수 있어요)'));
   db.ref(PATH.so).on('value', snap => { const m = {}; Object.entries(snap.val() || {}).forEach(([id, r]) => { if (r && r.product) m[key(r.product, r.color, r.size)] = Object.assign({id}, r); }); S.so = m; if (S.loaded) refresh(); });
   db.ref(PATH.plan).on('value', snap => { S.plans = snap.val() || {}; buildPlanMap(); if (S.loaded) refresh(); if (S.view === 'recv' && RT === 'plan') renderPlans(); });
@@ -717,6 +719,7 @@ function cardHtml({p, s}) {
 
 /* ════════ 칸 상세: 입고 + / 출고 − / 수량 고치기 / 품절 표시 ════════ */
 const D = {p: null, color: '', size: '', act: ''};
+const SET_REASONS = ['재고조사 (다시 셈)', '교환', '불량·파손', '입력 실수 바로잡기', '기타'];
 function openCell(pi, color, size) {
   const p = S.inv[pi]; if (!p) return;
   Object.assign(D, {p: p.name, color, size, act: ''});
@@ -749,8 +752,10 @@ function drawCell() {
     $('d-n').oninput = () => { const n = parseInt($('d-n').value) || 0; $('d-prev').textContent = n ? `${fmt(i.stock)} → ${fmt(i.stock + (D.act === 'in' ? n : -n))}` : ''; };
     $('d-n').focus();
   } else if (D.act === 'set') {
+    // 12/7 사용자: 수량 고치기는 사유를 꼭 골라야 저장 (재고가 틀어졌을 때 원인 찾기)
     f.innerHTML = `<div class="row"><input class="inp" id="d-n" type="number" inputmode="numeric" placeholder="실제 개수" style="width:130px"><span class="muted" id="d-prev"></span></div>
-      <input class="inp" id="d-m" placeholder="이유 (예: 창고에서 다시 셈)" style="width:100%;margin-top:8px">
+      <div class="row" style="margin-top:8px"><select id="d-r"><option value="">사유 고르기 (꼭)</option>${SET_REASONS.map(r => `<option>${r}</option>`).join('')}</select></div>
+      <input class="inp" id="d-m" placeholder="메모 ('기타'면 꼭 · 예: 창고에서 다시 셈)" style="width:100%;margin-top:8px">
       <div class="row" style="margin-top:8px"><button class="btn pri" onclick="cellSave()">수량 저장</button></div>`;
     $('d-n').oninput = () => { const v = $('d-n').value; $('d-prev').textContent = v !== '' ? `${fmt(i.stock)} → ${fmt(+v)} (${+v - i.stock >= 0 ? '+' : ''}${+v - i.stock})` : ''; };
     $('d-n').focus();
@@ -769,7 +774,9 @@ function drawCell() {
 }
 async function cellSave() {
   const v = $('d-n').value; if (v === '' || (D.act !== 'set' && !(parseInt(v) > 0))) { toast('개수를 넣어 주세요', true); return; }
-  const n = parseInt(v), memo = [D.act === 'set' ? '' : $('d-r').value, $('d-m').value.trim()].filter(Boolean).join(' · ');
+  if (D.act === 'set' && !$('d-r').value) { toast('수량 고치기는 사유를 골라 주세요', true); return; }
+  if (D.act === 'set' && $('d-r').value === '기타' && !$('d-m').value.trim()) { toast("'기타'는 메모에 이유를 적어 주세요", true); return; }
+  const n = parseInt(v), memo = [$('d-r').value, $('d-m').value.trim()].filter(Boolean).join(' · ');
   const ch = [{product: D.p, color: D.color, size: D.size, mode: D.act === 'set' ? 'set' : 'add', value: D.act === 'out' ? -n : n}];
   const type = D.act === 'in' ? '입고' : D.act === 'out' ? '출고' : '수정';
   const r = await writeChanges(ch, type, memo);
@@ -1026,7 +1033,127 @@ function renderLog() {
     `<tr><td class="muted">${hhmm(r.at)}</td><td><span class="pill ${r.type === '입고' ? 'good' : r.type === '출고' ? 'bad' : r.type === '재고조사' ? 'blue' : ''}">${esc(r.type)}</span></td><td><b>${esc(r.product)}</b></td><td>${esc(r.color)} ${esc(r.size)}</td>
      <td class="num">${r.delta ? `<span style="color:${r.delta > 0 ? 'var(--good)' : 'var(--bad)'}">${r.delta > 0 ? '+' : ''}${r.delta}</span> <span class="muted" style="font-weight:500">(${r.before}→${r.after})</span>` : '<span class="muted">—</span>'}</td>
      <td>${esc((r.by || '').split('@')[0])}</td><td class="muted">${esc(r.memo || '')}</td></tr>`).join('')}</table>` : '<div class="empty-msg">기록이 없어요</div>';
+  bakUi(); salesUi();
 }
+
+/* ════════ 12/7 사용자 A: 기간 판매 조회 — 재고기록(안 지움)의 출고 줄을 더함 ════════
+   출고 = type '출고' 의 delta 합 (반영 뒤 되돌린 것은 + 라서 저절로 빠짐) + '출고 반영 되돌림' 수정 기록도 반영 */
+function salesUi() {
+  const el = $('sales-box'); if (!el || el.dataset.on) return; el.dataset.on = '1';
+  const d0 = new Date(); d0.setDate(d0.getDate() - 30);
+  el.innerHTML = `<b>📈 기간 판매 조회</b> <span class="muted">상품 하나의 기간 출고를 색상·사이즈별로 더해요 (기록은 안 지워져서 1년 뒤에도 볼 수 있어요)</span>
+    <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px">
+      <input class="inp" id="sl-p" list="sl-pl" placeholder="상품 (예: 707)" style="width:160px"><datalist id="sl-pl"></datalist>
+      <input type="date" class="inp" id="sl-a" value="${d0.toISOString().slice(0, 10)}"> ~ <input type="date" class="inp" id="sl-b" value="${today()}">
+      <button class="btn pri" id="sl-go">조회</button></div>
+    <div id="sl-out" style="margin-top:8px"></div>`;
+  $('sl-pl').innerHTML = S.inv.filter(p => p && !p.hidden).map(p => `<option value="${esc(norm(p.name))}">`).join('');
+  $('sl-go').onclick = salesRun;
+}
+const SL = {r: null};
+async function salesRun() {
+  const pn = norm($('sl-p').value), a = $('sl-a').value, b = $('sl-b').value, out = $('sl-out');
+  const pi = findProd(pn);
+  if (pi < 0) { toast('상품 이름을 확인해 주세요 (목록에서 고르기)', true); return; }
+  if (!a || !b || a > b) { toast('기간을 확인해 주세요', true); return; }
+  const days = []; for (let t = new Date(a + 'T00:00:00'); ; t.setDate(t.getDate() + 1)) { const k = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; if (k > b) break; days.push(k); }
+  if (days.length > 800) { toast('기간은 2년 이내로 골라 주세요', true); return; }
+  const P = norm(S.inv[pi].name); out.innerHTML = `<span class="muted">기록 ${days.length}일치 읽는 중…</span>`;
+  const cell = {}, byDay = {}; let tot = 0;
+  for (let i = 0; i < days.length; i += 20) {
+    const part = days.slice(i, i + 20);
+    const vs = await Promise.all(part.map(d => db.ref(`${PATH.log}/${d}`).once('value').then(s => s.val() || {}).catch(() => ({}))));
+    vs.forEach((v, j) => Object.values(v).forEach(r => {
+      if (!r || nkey(r.product) !== nkey(P)) return;
+      const isOut = r.type === '출고' || (r.type === '수정' && String(r.memo || '').includes('출고 반영 되돌림'));
+      if (!isOut) return;
+      const q = -(Number(r.delta) || 0); if (!q) return;
+      const k = norm(r.color) + '|' + norm(r.size); cell[k] = (cell[k] || 0) + q; byDay[part[j]] = (byDay[part[j]] || 0) + q; tot += q;
+    }));
+  }
+  const colors = [...new Set(Object.keys(cell).map(k => k.split('|')[0]))], sizes = [...new Set(Object.keys(cell).map(k => k.split('|')[1]))].sort((x, y) => sizeRank(x) - sizeRank(y));
+  SL.r = {P, a, b, cell, byDay, tot, colors, sizes};
+  const pre = !(S.cfg && S.cfg['전환일']) || a < S.cfg['전환일'];
+  out.innerHTML = `<div class="sumline"><span><b>${esc(P)}</b> ${esc(a)} ~ ${esc(b)}</span><span>출고 합계 <b>${fmt(tot)}</b>켤레</span><span>팔린 날 <b>${Object.keys(byDay).length}</b>일</span></div>
+    ${pre ? `<div class="box" style="margin:6px 0;font-size:12.5px">아직 V6 로 완전히 바꾸기 전(연습 기간) 기록이 들어 있으면 연습으로 뺀 출고가 섞여 있을 수 있어요. 그 전 판매는 구글시트 날짜 칸을 참고하세요.</div>` : ''}
+    ${tot ? `<div class="tbox"><table class="t"><tr><th>색상＼사이즈</th>${sizes.map(z => `<th style="text-align:right">${esc(z)}</th>`).join('')}<th style="text-align:right">합계</th></tr>
+      ${colors.map(c => `<tr><td><b>${esc(c)}</b></td>${sizes.map(z => `<td class="num">${cell[c + '|' + z] ? fmt(cell[c + '|' + z]) : ''}</td>`).join('')}<td class="num"><b>${fmt(sizes.reduce((s, z) => s + (cell[c + '|' + z] || 0), 0))}</b></td></tr>`).join('')}
+      <tr><td><b>합계</b></td>${sizes.map(z => `<td class="num"><b>${fmt(colors.reduce((s, c) => s + (cell[c + '|' + z] || 0), 0))}</b></td>`).join('')}<td class="num"><b>${fmt(tot)}</b></td></tr></table></div>
+      <div class="row" style="margin-top:6px"><button class="btn sm" id="sl-xls">엑셀로 받기</button></div>` : '<div class="muted">이 기간에 출고 기록이 없어요</div>'}`;
+  const xb = $('sl-xls'); if (xb) xb.onclick = salesXls;
+}
+function salesXls() {
+  const r = SL.r; if (!r || !window.XLSX) return;
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['색상', '사이즈', '출고'], ...Object.entries(r.cell).map(([k, q]) => [...k.split('|'), q]), ['합계', '', r.tot]]), '색상사이즈');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['날짜', '출고'], ...Object.keys(r.byDay).sort().map(d => [d, r.byDay[d]])]), '날짜별');
+  XLSX.writeFile(wb, `${r.P}_판매_${r.a}_${r.b}.xlsx`);
+}
+
+/* ════════ 12/7 사용자: 자동 백업 (그날 처음 V6 를 연 사람 화면에서 하루 한 번, 서버 없이) ════════
+   백업/{날짜} = {at, by, cells, total, data: 재고 JSON 글자}  ·  백업목록/{날짜} = {at, by, cells, total} (목록은 가볍게)
+   60일 넘은 백업은 지움. 되돌리기 = 그날 백업과 다른 칸만 '수정' 기록으로 바꿈 (누가·언제 남음) */
+const BAK_KEEP = 60;
+let bakTried = false;
+const bakStat = ps => { let cells = 0, total = 0; ps.forEach(p => (p.colors || []).forEach(c => (c.sizes || []).forEach(z => { cells++; total += Number(z.stock) || 0; }))); return {cells, total}; };
+async function autoBackup() {
+  if (bakTried || LIVE.on || !S.loaded) return; bakTried = true;
+  try {
+    const d = today();
+    const idx = (await db.ref(PATH.bakIdx).once('value')).val() || {};
+    if (idx[d]) return;                                          // 오늘 것 이미 있음
+    const inv = (await db.ref(PATH.inv).once('value')).val();
+    const ps = inv && inv.products ? (Array.isArray(inv.products) ? inv.products : Object.values(inv.products)).filter(Boolean) : [];
+    if (!ps.length) return;                                      // 빈 재고는 백업 안 함 (좋은 백업을 덮지 않게)
+    const st = bakStat(ps), meta = {at: Date.now(), by: (S.user && S.user.email) || '', cells: st.cells, total: st.total};
+    await db.ref(`${PATH.bak}/${d}`).set(Object.assign({data: JSON.stringify({updatedAt: inv.updatedAt || 0, products: ps})}, meta));
+    await db.ref(`${PATH.bakIdx}/${d}`).set(meta);
+    // 12/7 사용자 B: 매일 백업은 60일, 매달 1일 백업은 안 지움 (작년 이맘때 재고 보기)
+    const cut = new Date(); cut.setDate(cut.getDate() - BAK_KEEP);
+    const cutK = `${cut.getFullYear()}-${String(cut.getMonth() + 1).padStart(2, '0')}-${String(cut.getDate()).padStart(2, '0')}`;
+    const old = Object.keys(idx).filter(k => idx[k] && k < cutK && !k.endsWith('-01'));
+    for (const k of old) { await db.ref(`${PATH.bak}/${k}`).remove(); await db.ref(`${PATH.bakIdx}/${k}`).remove(); }
+    if (S.view === 'log') bakUi();
+  } catch (e) { console.warn('자동 백업 실패', e); }
+}
+async function bakUi() {
+  const el = $('bak-box'); if (!el) return;
+  const idx = (await db.ref(PATH.bakIdx).once('value')).val() || {};
+  const ks = Object.keys(idx).filter(k => idx[k]).sort().reverse();
+  el.innerHTML = `<b>📦 날짜별 자동 백업</b> <span class="muted">그날 처음 V6 를 연 순간의 재고를 하루 한 번 저장해요 (매일 것은 최근 ${BAK_KEEP}일, 매달 1일 것은 계속 보관)</span>`
+    + (ks.length ? `<div class="tbox" style="margin-top:8px"><table class="t"><tr><th>날짜</th><th>저장 시각</th><th>누구 화면</th><th style="text-align:right">칸</th><th style="text-align:right">재고 합계</th><th></th></tr>${ks.map(k => { const m = idx[k];
+        return `<tr><td><b>${esc(k)}</b></td><td class="muted">${m.at ? hhmm(m.at) : ''}</td><td>${esc((m.by || '').split('@')[0])}</td><td class="num">${fmt(m.cells)}</td><td class="num">${fmt(m.total)}</td>
+          <td><button class="btn sm" data-bakdl="${esc(k)}">내려받기</button> <button class="btn sm" data-bakrs="${esc(k)}">이 날로 되돌리기</button></td></tr>`; }).join('')}</table></div>`
+      : '<div class="muted" style="margin-top:6px">아직 백업이 없어요 (오늘 처음 연 화면에서 곧 만들어져요)</div>');
+}
+async function bakGet(k) {
+  const v = (await db.ref(`${PATH.bak}/${k}`).once('value')).val();
+  if (!v || !v.data) throw new Error('백업 내용을 못 찾았어요');
+  return JSON.parse(v.data);
+}
+document.addEventListener('click', async e => {
+  const dl = e.target.closest('[data-bakdl]');
+  if (dl) {
+    try { const j = await bakGet(dl.dataset.bakdl); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(j)], {type: 'application/json'})); a.download = `V6재고_자동백업_${dl.dataset.bakdl}.json`; a.click(); }
+    catch (er) { toast(er.message, true); }
+    return;
+  }
+  const rs = e.target.closest('[data-bakrs]'); if (!rs) return;
+  if (liveBlock()) return;
+  const k = rs.dataset.bakrs;
+  try {
+    const j = await bakGet(k), want = new Map();
+    j.products.forEach(p => (p.colors || []).forEach(c => (c.sizes || []).forEach(z => want.set(key(p.name, c.color, z.size), {product: norm(p.name), color: c.color, size: String(z.size), value: Number(z.stock) || 0}))));
+    const ch = [], seen = new Set();
+    S.inv.forEach(p => (p && p.colors || []).forEach(c => (c.sizes || []).forEach(z => { const kk = key(p.name, c.color, z.size); seen.add(kk); const w = want.get(kk); if (w && w.value !== (Number(z.stock) || 0)) ch.push(Object.assign({mode: 'set', now: Number(z.stock) || 0}, w)); })));
+    const gone = [...want.keys()].filter(kk => !seen.has(kk));
+    if (!ch.length) { toast('지금 재고가 그 날 백업과 같아요. 바꿀 게 없어요'); return; }
+    const diff = ch.reduce((s, x) => s + x.value - x.now, 0);
+    if (!await confirmBox(`${k} 백업으로 되돌리기`, `<p>지금 재고에서 <b>${ch.length}칸</b>을 ${esc(k)} 백업 숫자로 바꿔요 (합계 ${diff >= 0 ? '+' : ''}${fmt(diff)}).</p><p class="muted">그 뒤에 넣은 입고·출고도 같이 사라져요. 바뀐 칸은 전부 기록에 '수정'으로 남아서, 필요하면 다시 고칠 수 있어요.${gone.length ? `<br>지금은 없어진 칸 ${gone.length}개는 안 건드려요.` : ''}</p>`, '되돌리기', true)) return;
+    const r = await writeChanges(ch.map(({product, color, size, value}) => ({product, color, size, mode: 'set', value})), '수정', `${k} 자동 백업으로 되돌림 (${ch.length}칸)`);
+    if (r) toast(`되돌림: ${r.done.length}칸${r.fails.length ? ` · 못 한 상품 ${r.fails.length}개` : ''}`, !!r.fails.length);
+  } catch (er) { toast('되돌리기 실패: ' + er.message, true); }
+});
 
 /* ════════ 입고 예정 ════════ */
 // 입고예정/{id} = {at, by, title, date, source, memo, warns[], status:'예정'|'일부'|'완료'|'취소', items:[{product, color, size, qty, got, cat?}]}
