@@ -678,7 +678,7 @@ const sgn = n => (n > 0 ? '+' : '−') + fmt(Math.abs(n));
 function todayCell(k) {
   const o = (S.tday || {})[k]; if (!o) return '';
   // 12/8 사용자: 빠진 것(마이너스)은 종류 상관없이 전부 빨강
-  const t = [o.out && `<span class="${o.out < 0 ? 'o' : 'f'}">오늘 ${sgn(o.out)}</span>`, o.inn && `<span class="${o.inn < 0 ? 'o' : 'i'}">${sgn(o.inn)}</span>`, o.fix && `<span class="${o.fix < 0 ? 'o' : 'f'}">수정 ${sgn(o.fix)}</span>`].filter(Boolean).join(' ');
+  const t = [o.out && `<span class="${o.out < 0 ? 'o' : 'f'}">오늘 ${sgn(o.out)}</span>`, o.inn && `<span class="${o.inn < 0 ? 'o' : 'i'}">${sgn(o.inn)}</span>`].filter(Boolean).join(' ');   // 12/8 사용자: '수정'(재고조사 등)은 화면에 안 보임
   return t ? `<span class="td">${t}</span>` : '';
 }
 function todayOf(p) {
@@ -870,7 +870,7 @@ function cardHtml({p, s}) {
     (b.low + b.last) && `<span class="badge low">곧 떨어짐 ${b.low + b.last}</span>`, b.out && `<span class="badge out">품절 ${b.out}</span>`].filter(Boolean).join(' ');
   const dn = dname(p), grip = S.sort === 'mine' && !SEL.on ? `<span class="grip" title="끌어서 순서 바꾸기">⠿</span><button class="mv" data-mv="top" data-mvn="${esc(norm(p.name))}" title="맨 위로">⤒</button><button class="mv" data-mv="end" data-mvn="${esc(norm(p.name))}" title="맨 아래로">⤓</button>` : '';   // 12/8
   return `<section class="card${co.all ? ' ccdone' : ''}" data-pn="${esc(norm(p.name))}"><div class="chead">${grip}<span class="pname">${esc(dn)}</span>${dn !== norm(p.name) ? `<span class="orig">(${esc(norm(p.name))})</span>` : ''}<button class="ren" data-rename="${pi}" title="화면에 보이는 이름 고치기">✏️</button><span class="cat">${esc(p.cat || '기타')}</span>${badges}
-    <div class="stats"><span>재고 <b>${fmt(s.total)}</b></span><span>2주 판매 <b>${fmt(s.sold)}</b></span>${(t => (t.out ? `<span>오늘 출고 <b style="color:${t.out < 0 ? '#d32f2f' : '#777'}">${sgn(t.out)}</b></span>` : '') + (t.inn ? `<span>오늘 입고 <b style="color:${t.inn < 0 ? '#d32f2f' : '#1565c0'}">${sgn(t.inn)}</b></span>` : '') + (t.fix ? `<span>수정 <b style="color:${t.fix < 0 ? '#d32f2f' : '#777'}">${sgn(t.fix)}</b></span>` : ''))(todayOf(p))}
+    <div class="stats"><span>재고 <b>${fmt(s.total)}</b></span><span>2주 판매 <b>${fmt(s.sold)}</b></span>${(t => (t.out ? `<span>오늘 출고 <b style="color:${t.out < 0 ? '#d32f2f' : '#777'}">${sgn(t.out)}</b></span>` : '') + (t.inn ? `<span>오늘 입고 <b style="color:${t.inn < 0 ? '#d32f2f' : '#1565c0'}">${sgn(t.inn)}</b></span>` : ''))(todayOf(p))}
     ${SEL.on && soCells(p).length ? `<button class="btn sm" data-selp="${pi}">이 상품 품절 전부 선택</button>` : ''}<button class="btn sm" data-count="${pi}">재고조사</button><button class="btn sm" data-recv="${pi}">입고</button></div></div>
     <div class="mx"><table class="g"><thead><tr><th class="col">색상＼사이즈</th>${sizes.map(z => `<th>${esc(z)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div></section>`;
 }
