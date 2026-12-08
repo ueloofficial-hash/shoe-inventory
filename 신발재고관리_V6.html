@@ -1068,10 +1068,10 @@ function pastePrev() {
   const nChg = ok.reduce((s, b) => s + b.sizes.filter(z => z.n !== z.cur).length, 0);
   const prods = [...new Set(ok.map(b => b.name))], done = prods.filter(n => pasteAll(n, ok)), part = prods.filter(n => !pasteAll(n, ok));
   const tbl = b => `<div style="margin:10px 0"><b>${esc(dname(S.inv[b.pi]))}</b>${dname(S.inv[b.pi]) !== norm(b.name) ? ` <span class="muted">(${esc(norm(b.name))})</span>` : ''} · ${esc(b.color)}${b.colorTxt && compact(b.colorTxt) !== compact(b.color) ? ` <span class="muted">(${esc(b.colorTxt)})</span>` : ''}
-    <div class="tbox"><table class="t"><tr><th></th>${b.sizes.map(z => `<th class="num">${esc(z.size)}</th>`).join('')}</tr>
-    <tr><td class="muted">지금</td>${b.sizes.map(z => `<td class="num">${fmt(z.cur)}</td>`).join('')}</tr>
-    <tr><td><b>센 개수</b></td>${b.sizes.map(z => `<td class="num"><b>${fmt(z.n)}</b></td>`).join('')}</tr>
-    <tr><td class="muted">차이</td>${b.sizes.map(z => { const d = z.n - z.cur; return `<td class="num" style="color:${d > 0 ? 'var(--good)' : d < 0 ? '#d32f2f' : 'var(--sub)'}">${d ? (d > 0 ? '+' : '') + d : '같음'}</td>`; }).join('')}</tr></table></div></div>`;
+    <div class="tbox"><table class="t"><tr><th></th>${b.sizes.map(z => `<th style="text-align:center">${esc(z.size)}</th>`).join('')}</tr>
+    <tr><td class="muted">지금</td>${b.sizes.map(z => `<td style="text-align:center">${fmt(z.cur)}</td>`).join('')}</tr>
+    <tr><td><b>센 개수</b></td>${b.sizes.map(z => `<td style="text-align:center"><b>${fmt(z.n)}</b></td>`).join('')}</tr>
+    <tr><td class="muted">차이</td>${b.sizes.map(z => { const d = z.n - z.cur; return `<td style="text-align:center;color:${d > 0 ? 'var(--good)' : d < 0 ? '#d32f2f' : 'var(--sub)'}">${d ? (d > 0 ? '+' : '') + d : '같음'}</td>`; }).join('')}</tr></table></div></div>`;
   $('cpaste-prev').innerHTML = `<div style="margin-top:10px">
     ${memo ? `<div class="muted">메모: <b>${esc(memo)}</b></div>` : ''}
     ${bad.length ? `<div class="warnbox">⚠ 안 넣는 줄 ${bad.length}개<br>${bad.map(b => `· ${esc(b.line)} → ${esc(b.err)}`).join('<br>')}</div>` : ''}
