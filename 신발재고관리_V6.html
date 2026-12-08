@@ -1007,7 +1007,7 @@ const PST = {txt: '', blocks: null, memo: ''};
 function pasteBox() {
   const w = document.createElement('div'); w.className = 'card pad'; w.style.marginTop = '12px';
   w.innerHTML = `<details id="cpaste-d" ${PST.txt ? 'open' : ''}><summary style="cursor:pointer;font-weight:800">📋 붙여넣기로 한 번에 (카톡 재고조사 글)</summary>
-    <p class="muted" style="font-size:12.5px;margin:8px 0">한 줄에 <b>상품 색상</b> (예: 530 블랙), 다음 줄에 <b>작은 사이즈부터 센 개수</b>. '/' 는 무시해요. 숫자 개수가 사이즈 수와 다르면 그 색상은 안 넣어요.</p>
+    <p class="muted" style="font-size:12.5px;margin:8px 0">한 줄에 <b>상품 색상</b> (예: 530 블랙 · 같은 상품 다음 색상은 '화이트'만 써도 돼요), 다음 줄에 <b>작은 사이즈부터 센 개수</b>. '/' 는 무시해요. 숫자 개수가 사이즈 수와 다르면 그 색상은 안 넣어요.</p>
     <textarea id="cpaste" class="inp" style="width:100%;min-height:150px;font-family:inherit" placeholder="26.12.08 루바 재고&#10;&#10;530 블랙&#10;95 85 113 74 76 / 51 67 69 50 114 89">${esc(PST.txt)}</textarea>
     <div class="row" style="margin-top:8px;gap:8px"><button class="btn pri" id="cpaste-read">읽기 (미리보기)</button><button class="btn" id="cpaste-clr">지우기</button></div>
     <div id="cpaste-prev"></div></details>`;
@@ -1042,6 +1042,13 @@ function pasteParse(txt) {
     const tk = ln.split(/\s+/); let hit = null;
     for (let i = tk.length - 1; i >= 1 && !hit; i--) { const pi = pasteProd(tk.slice(0, i).join(' ')); if (pi >= 0) hit = {pi, color: tk.slice(i).join(' ')}; }
     if (!hit && tk.length === 1 && pasteProd(tk[0]) >= 0) hit = {pi: pasteProd(tk[0]), color: ''};
+    if (!hit) {   // 12/8 사용자: '화이트' 처럼 색상만 있는 줄 = 바로 위 상품의 색상
+      const prev = [...B].reverse().find(b => b.pi !== undefined);
+      if (prev && !/\d/.test(ln)) {
+        if (pasteColor(S.inv[prev.pi], ln)) { cur = {line: ln, nums: [], pi: prev.pi, colorTxt: ln, inherit: 1}; B.push(cur); continue; }
+        if (tk.length === 1) { cur = {line: ln, nums: [], err: `'${ln}' 색상을 바로 위 상품(${dname(S.inv[prev.pi])})에서 못 찾았어요 (있는 색상: ${(S.inv[prev.pi].colors || []).map(x => x.color).join(', ')})`}; B.push(cur); continue; }
+      }
+    }
     if (!hit && cur && !cur.err && ln.replace(/\//g, ' ').split(/[\s,]+/).filter(x => /\d/.test(x)).length >= 2) { ln.replace(/\//g, ' ').split(/[\s,]+/).filter(Boolean).forEach(x => cur.nums.push(x)); continue; }   // 숫자 줄에 글자가 섞임 → 아래에서 '숫자가 아닌 게 있어요'
     if (!hit) { if (!B.length && !memo) { memo = ln; continue; } cur = {line: ln, nums: [], err: '상품을 못 찾았어요'}; B.push(cur); continue; }
     cur = {line: ln, nums: [], pi: hit.pi, colorTxt: hit.color}; B.push(cur);
