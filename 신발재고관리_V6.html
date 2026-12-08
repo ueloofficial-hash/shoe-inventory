@@ -96,7 +96,10 @@ textarea{width:100%;min-height:140px;font-family:ui-monospace,Consolas,monospace
 .pill.warn{background:var(--low);color:var(--low-ink)} .pill.blue{background:var(--brand-soft);color:var(--brand)}
 
 /* 요약 */
-.kpis{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px;margin:14px 0}
+.kpis{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:10px;margin:14px 0}   /* 12/8: '오늘 출고' 타일 추가로 7→8칸 (한 줄 유지) */
+.home-top{position:sticky;top:var(--hh,60px);z-index:20;background:var(--bg);padding-top:1px;border-bottom:1px solid var(--line)}   /* 12/8 사용자: 위 고정 */
+.home-top .kpis{margin:10px 0 8px}
+@media (max-width:760px),(max-height:650px){.home-top{position:static;border-bottom:0}}   /* 작은 화면은 고정하면 표가 안 보여서 고정 안 함 */
 .warnbox{background:var(--bad-soft);color:var(--bad);border:1px solid var(--bad);border-radius:10px;padding:10px 12px;margin:8px 0;font-weight:700}
 .okbox{background:var(--good-soft);color:var(--good);border-radius:10px;padding:8px 12px;margin:8px 0;font-weight:700}
 .drop{border:2px dashed var(--line);border-radius:12px;padding:10px}
@@ -254,8 +257,10 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
 <main class="wrap">
   <!-- ═══ 재고 ═══ -->
   <section id="v-home">
+    <div class="home-top">   <!-- 12/8 사용자: 타일·분류 칩은 스크롤해도 위에 고정 -->
     <div class="kpis" id="kpis"></div>
     <div class="bar"><div class="chips" id="cats"></div></div>
+    </div>
     <div class="bar">
       <select id="sort" aria-label="정렬"><option value="issue">문제 많은 순</option><option value="sold">많이 팔린 순</option><option value="name" selected>이름 순</option></select>
       <select id="warn" aria-label="곧 떨어짐 기준"><option value="3">3일 안 소진 → 주황</option><option value="7" selected>7일 안 소진 → 주황</option><option value="14">14일 안 소진 → 주황</option></select>
@@ -651,6 +656,7 @@ function todayMap() {
   const m = {}, day = today(); loadLogs(day);
   Object.values(S.logs[day] || {}).forEach(r => {
     if (!r || !r.delta) return;
+    if (/재맞춤|제트.?맞춤|묶기/.test(String(r.memo || ''))) return;   // 12/8 사용자: 시트 재맞춤 기록은 빼기 (상품 묶기로 옮긴 것도 출고·입고가 아니라 뺌)
     const k = key(r.product, r.color, r.size), o = m[k] || (m[k] = {out: 0, inn: 0, fix: 0});
     if (r.type === '출고' || (r.type === '수정' && String(r.memo || '').includes('출고 반영 되돌림'))) o.out += r.delta;
     else if (r.type === '입고') o.inn += r.delta;
@@ -661,7 +667,8 @@ function todayMap() {
 const sgn = n => (n > 0 ? '+' : '−') + fmt(Math.abs(n));
 function todayCell(k) {
   const o = (S.tday || {})[k]; if (!o) return '';
-  const t = [o.out && `<span class="o">오늘 ${sgn(o.out)}</span>`, o.inn && `<span class="i">${sgn(o.inn)}</span>`, o.fix && `<span class="f">수정 ${sgn(o.fix)}</span>`].filter(Boolean).join(' ');
+  // 12/8 사용자: 빠진 것(마이너스)은 종류 상관없이 전부 빨강
+  const t = [o.out && `<span class="${o.out < 0 ? 'o' : 'f'}">오늘 ${sgn(o.out)}</span>`, o.inn && `<span class="${o.inn < 0 ? 'o' : 'i'}">${sgn(o.inn)}</span>`, o.fix && `<span class="${o.fix < 0 ? 'o' : 'f'}">수정 ${sgn(o.fix)}</span>`].filter(Boolean).join(' ');
   return t ? `<span class="td">${t}</span>` : '';
 }
 function todayOf(p) {
@@ -685,6 +692,13 @@ function todayXls() {
   XLSX.writeFile(wb, `V6_오늘변화_${today()}.xlsx`);
 }
 
+// 12/8 사용자: 위 고정 영역이 맨 위 메뉴 바로 밑에 붙도록 메뉴 높이를 잼
+function hhSet() { const h = document.querySelector('header'); if (h) document.documentElement.style.setProperty('--hh', h.offsetHeight + 'px'); }
+addEventListener('resize', hhSet); addEventListener('load', hhSet); hhSet();
+
+// 12/8 사용자: 분류 칩 = 구글시트 탭 순서 (12/8 시트에서 읽은 순서. 가격·키엘노엘오더내역 탭은 상품 없음)
+const CAT_ORDER = ['등산화', '운동화', '키엘노엘', '겨울재고', '여름재고', '깔창,마스크', '썬코리아,U2R,신흥', '유니스타', '루나마틴', '메타다올', '그린블럭', '다이얼', '다사와', '자유고무', '도도', '앵거스', '품절', '한성무역'];
+
 /* ════════ 화면: 재고 ════════ */
 function renderHome() {
   todayMap();
@@ -702,7 +716,8 @@ function renderHome() {
   $('kpis').innerHTML = K.map(([id, l, n, h]) => `<button class="kpi ${S.status === id || (id === 'today' && S.todayOnly) ? 'on' : ''}" ${id === 'today' ? 'data-today="1"' : id === 'sales' ? 'data-sort="sold"' : id === 'plan' ? 'data-goplan="1"' : `data-st="${id}"`}>
     <div class="lbl">${STATUS[id] && STATUS[id].dot ? `<i class="dot ${STATUS[id].dot}"></i>` : ''}${l}</div><div class="num">${n}</div><div class="hint">${h}</div></button>`).join('');
   const cats = {}; prods.forEach(p => { cats[p.cat || '기타'] = (cats[p.cat || '기타'] || 0) + 1; });
-  $('cats').innerHTML = ['전체', ...Object.keys(cats).sort((a, b) => cats[b] - cats[a])].map(c =>
+  const co = c => { const i = CAT_ORDER.indexOf(c); return i < 0 ? 999 : i; };   // 12/8 사용자: 구글시트 탭 순서대로 (시트에 없는 분류는 맨 뒤, 개수 많은 순)
+  $('cats').innerHTML = ['전체', ...Object.keys(cats).sort((a, b) => co(a) - co(b) || cats[b] - cats[a])].map(c =>
     `<button class="chip ${S.cat === c ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}<b>${c === '전체' ? prods.length : cats[c]}</b></button>`).join('');
   const q = nkey(S.q);
   let rows = prods.filter(p => S.cat === '전체' || (p.cat || '기타') === S.cat).map(p => ({p, s: summarize(p)}));
@@ -762,7 +777,7 @@ function cardHtml({p, s}) {
   const badges = [b.neg && `<span class="badge neg">마이너스 ${b.neg}</span>`, b.zero && `<span class="badge zero">팔리는데 0 ${b.zero}</span>`,
     (b.low + b.last) && `<span class="badge low">곧 떨어짐 ${b.low + b.last}</span>`, b.out && `<span class="badge out">품절 ${b.out}</span>`].filter(Boolean).join(' ');
   return `<section class="card"><div class="chead"><span class="pname">${esc(norm(p.name))}</span><span class="cat">${esc(p.cat || '기타')}</span>${badges}
-    <div class="stats"><span>재고 <b>${fmt(s.total)}</b></span><span>2주 판매 <b>${fmt(s.sold)}</b></span>${(t => (t.out ? `<span>오늘 출고 <b style="color:#d32f2f">${sgn(t.out)}</b></span>` : '') + (t.inn ? `<span>오늘 입고 <b style="color:#1565c0">${sgn(t.inn)}</b></span>` : '') + (t.fix ? `<span>수정 <b style="color:#777">${sgn(t.fix)}</b></span>` : ''))(todayOf(p))}
+    <div class="stats"><span>재고 <b>${fmt(s.total)}</b></span><span>2주 판매 <b>${fmt(s.sold)}</b></span>${(t => (t.out ? `<span>오늘 출고 <b style="color:${t.out < 0 ? '#d32f2f' : '#777'}">${sgn(t.out)}</b></span>` : '') + (t.inn ? `<span>오늘 입고 <b style="color:${t.inn < 0 ? '#d32f2f' : '#1565c0'}">${sgn(t.inn)}</b></span>` : '') + (t.fix ? `<span>수정 <b style="color:${t.fix < 0 ? '#d32f2f' : '#777'}">${sgn(t.fix)}</b></span>` : ''))(todayOf(p))}
     ${SEL.on && soCells(p).length ? `<button class="btn sm" data-selp="${pi}">이 상품 품절 전부 선택</button>` : ''}<button class="btn sm" data-count="${pi}">재고조사</button><button class="btn sm" data-recv="${pi}">입고</button></div></div>
     <div class="mx"><table class="g"><thead><tr><th class="col">색상＼사이즈</th>${sizes.map(z => `<th>${esc(z)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div></section>`;
 }
