@@ -105,6 +105,9 @@ textarea{width:100%;min-height:140px;font-family:ui-monospace,Consolas,monospace
 .thumbs img{height:64px;border-radius:8px;border:1px solid var(--line)}
 td.c .pl{display:block;font-size:10px;font-weight:800;color:var(--brand)}
 td.c.out .pl,td.c.neg .pl{color:#fff}
+td.c .td{display:block;font-size:10.5px;font-weight:800;line-height:1.15;white-space:nowrap}   /* 12/8 오늘 변화 */
+td.c .td .o{color:#d32f2f} td.c .td .i{color:#1565c0} td.c .td .f{color:#777}
+td.c.out .td span,td.c.neg .td span{color:#fff}
 @media (max-width:1100px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:560px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}}
 .kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;box-shadow:var(--shadow);text-align:left;cursor:pointer}
@@ -257,7 +260,9 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
       <select id="sort" aria-label="정렬"><option value="issue">문제 많은 순</option><option value="sold">많이 팔린 순</option><option value="name" selected>이름 순</option></select>
       <select id="warn" aria-label="곧 떨어짐 기준"><option value="3">3일 안 소진 → 주황</option><option value="7" selected>7일 안 소진 → 주황</option><option value="14">14일 안 소진 → 주황</option></select>
       <span class="muted" id="count"></span>
-      <button class="btn" id="sel-btn" style="margin-left:auto" onclick="selToggle()" title="품절 표시된 칸을 여러 개 골라 한 번에 풀어요">☑ 골라서 품절 해제</button>   <!-- 12/4 사용자 요청 -->
+      <button class="btn" id="today-btn" style="margin-left:auto" onclick="todayToggle()" title="오늘 출고·입고·수정으로 숫자가 바뀐 상품만 보여요">📋 오늘 바뀐 것만</button>   <!-- 12/8 사용자 요청 -->
+      <button class="btn" onclick="todayXls()" title="오늘 바뀐 칸을 상품·색상·사이즈별 엑셀로 받아요">⬇ 오늘 변화 엑셀</button>
+      <button class="btn" id="sel-btn" onclick="selToggle()" title="품절 표시된 칸을 여러 개 골라 한 번에 풀어요">☑ 골라서 품절 해제</button>   <!-- 12/4 사용자 요청 -->
       <button class="btn pri" onclick="outRefresh()" title="수집이 끝난 뒤 누르면 오늘 출고를 계산해요. 확인하고 [반영하기]를 눌러야 재고에서 빠져요">🔄 오늘 출고 갱신</button>   <!-- 12/3 사용자 요청 -->
     </div>
     <div class="legend">
@@ -527,7 +532,7 @@ const logRefs = {};
 function loadLogs(day) {
   if (logRefs[day]) return;
   logRefs[day] = db.ref(PATH.log + '/' + day);
-  logRefs[day].on('value', snap => { S.logs[day] = snap.val() || {}; if (S.view === 'log') renderLog(); });
+  logRefs[day].on('value', snap => { S.logs[day] = snap.val() || {}; if (S.view === 'log') renderLog(); else if (S.view === 'home' && S.loaded && day === today()) renderHome(); });   // 12/8: 메인 '오늘 변화' 바로 갱신
 }
 function refresh() {
   if (S.view === 'home') renderHome();
@@ -640,8 +645,49 @@ const STATUS = {
 };
 const sizesOf = p => [...new Set((p.colors || []).flatMap(c => (c.sizes || []).map(z => String(z.size))))].sort((a, b) => sizeRank(a) - sizeRank(b));
 
+/* ════════ 12/8 사용자: 메인에서 오늘 몇 개 빠졌는지 바로 보기 (오늘 재고기록만 더함 · 화면 표시만, 재고는 안 바꿈) ════════
+   출고 = '출고' 기록 + '출고 반영 되돌림'(+) / 입고 = '입고' / 수정 = 그 밖에 숫자가 바뀐 기록 (수량 고치기·재고조사·백업 되돌림 등) */
+function todayMap() {
+  const m = {}, day = today(); loadLogs(day);
+  Object.values(S.logs[day] || {}).forEach(r => {
+    if (!r || !r.delta) return;
+    const k = key(r.product, r.color, r.size), o = m[k] || (m[k] = {out: 0, inn: 0, fix: 0});
+    if (r.type === '출고' || (r.type === '수정' && String(r.memo || '').includes('출고 반영 되돌림'))) o.out += r.delta;
+    else if (r.type === '입고') o.inn += r.delta;
+    else o.fix += r.delta;
+  });
+  S.tday = m; return m;
+}
+const sgn = n => (n > 0 ? '+' : '−') + fmt(Math.abs(n));
+function todayCell(k) {
+  const o = (S.tday || {})[k]; if (!o) return '';
+  const t = [o.out && `<span class="o">오늘 ${sgn(o.out)}</span>`, o.inn && `<span class="i">${sgn(o.inn)}</span>`, o.fix && `<span class="f">수정 ${sgn(o.fix)}</span>`].filter(Boolean).join(' ');
+  return t ? `<span class="td">${t}</span>` : '';
+}
+function todayOf(p) {
+  const s = {out: 0, inn: 0, fix: 0, n: 0};
+  for (const c of p.colors || []) for (const z of c.sizes || []) { const o = (S.tday || {})[key(p.name, c.color, z.size)]; if (o && (o.out || o.inn || o.fix)) { s.out += o.out; s.inn += o.inn; s.fix += o.fix; s.n++; } }
+  return s;
+}
+function todayToggle() { S.todayOnly = !S.todayOnly; S.limit = 40; renderHome(); }
+function todayXls() {
+  if (!window.XLSX) { toast('엑셀 도구를 아직 못 불러왔어요. 잠시 뒤 다시 눌러 주세요', true); return; }
+  todayMap();
+  const rows = [], T = {out: 0, inn: 0, fix: 0};
+  [...S.inv].filter(p => p).sort((a, b) => norm(a.name).localeCompare(norm(b.name), 'ko', {numeric: true})).forEach(p => (p.colors || []).forEach(c => (c.sizes || []).forEach(z => {
+    const o = S.tday[key(p.name, c.color, z.size)]; if (!o || !(o.out || o.inn || o.fix)) return;
+    rows.push([norm(p.name), c.color, String(z.size), o.out ? -o.out : '', o.inn || '', o.fix || '', Number(z.stock) || 0]);
+    T.out += o.out; T.inn += o.inn; T.fix += o.fix;
+  })));
+  if (!rows.length) { toast('오늘은 아직 바뀐 칸이 없어요'); return; }
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['상품', '색상', '사이즈', '출고(빠진 개수)', '입고', '수정(±)', '지금 재고'], ...rows, ['합계', '', `${rows.length}칸`, -T.out, T.inn, T.fix, '']]), '오늘변화');
+  XLSX.writeFile(wb, `V6_오늘변화_${today()}.xlsx`);
+}
+
 /* ════════ 화면: 재고 ════════ */
 function renderHome() {
+  todayMap();
   const prods = S.inv.filter(p => !p.hidden);
   let tot = 0, nLow = 0, nZero = 0, nOut = 0, nNeg = 0, sold = 0;
   for (const p of prods) for (const c of p.colors || []) for (const z of c.sizes || []) {
@@ -651,7 +697,9 @@ function renderHome() {
   const K = [['all', '전체 재고', fmt(tot) + '켤레', `상품 ${prods.length}개`], ['low', '곧 떨어짐', fmt(nLow) + '칸', `${S.warn}일 안 소진 + 마지막`],
     ['zero', '팔리는데 재고 0', fmt(nZero) + '칸', '품절표시 없음 → 주문 들어옴'], ['out', '품절', fmt(nOut) + '칸', '품절표시 된 칸'],
     ['neg', '마이너스', fmt(nNeg) + '칸', '재고조사 필요'], ['sales', '최근 2주 출고', fmt(sold) + '켤레', `하루 평균 ${fmt(Math.round(sold / S.days))}켤레`], ['plan', '입고 예정', fmt(planTotal()) + '켤레', `아직 안 온 주문 ${openPlans().length}건`]];
-  $('kpis').innerHTML = K.map(([id, l, n, h]) => `<button class="kpi ${S.status === id ? 'on' : ''}" ${id === 'sales' ? 'data-sort="sold"' : id === 'plan' ? 'data-goplan="1"' : `data-st="${id}"`}>
+  const TT = Object.values(S.tday).reduce((s, o) => { s.out += o.out; s.inn += o.inn; if (o.out || o.inn || o.fix) s.n++; return s; }, {out: 0, inn: 0, n: 0});   // 12/8: 오늘 변화 칸
+  K.unshift(['today', '오늘 출고', fmt(-TT.out) + '켤레', `입고 +${fmt(TT.inn)} · 바뀐 칸 ${fmt(TT.n)} · 누르면 그 상품만`]);
+  $('kpis').innerHTML = K.map(([id, l, n, h]) => `<button class="kpi ${S.status === id || (id === 'today' && S.todayOnly) ? 'on' : ''}" ${id === 'today' ? 'data-today="1"' : id === 'sales' ? 'data-sort="sold"' : id === 'plan' ? 'data-goplan="1"' : `data-st="${id}"`}>
     <div class="lbl">${STATUS[id] && STATUS[id].dot ? `<i class="dot ${STATUS[id].dot}"></i>` : ''}${l}</div><div class="num">${n}</div><div class="hint">${h}</div></button>`).join('');
   const cats = {}; prods.forEach(p => { cats[p.cat || '기타'] = (cats[p.cat || '기타'] || 0) + 1; });
   $('cats').innerHTML = ['전체', ...Object.keys(cats).sort((a, b) => cats[b] - cats[a])].map(c =>
@@ -660,12 +708,14 @@ function renderHome() {
   let rows = prods.filter(p => S.cat === '전체' || (p.cat || '기타') === S.cat).map(p => ({p, s: summarize(p)}));
   if (q) rows = rows.filter(({p}) => nkey(p.name).includes(q) || (p.colors || []).some(c => nkey(c.color).includes(q)));
   if (S.status !== 'all') rows = rows.filter(({p}) => (p.colors || []).some(c => (c.sizes || []).some(z => STATUS[S.status].match(cellInfo(p.name, c.color, z).lv))));
+  if (S.todayOnly) rows = rows.filter(({p}) => todayOf(p).n > 0);   // 12/8: 오늘 바뀐 것만
+  const tb = $('today-btn'); if (tb) tb.textContent = S.todayOnly ? '✖ 전체 보기' : '📋 오늘 바뀐 것만';
   rows.sort(S.sort === 'name' ? (a, b) => norm(a.p.name).localeCompare(norm(b.p.name), 'ko', {numeric: true})
     : S.sort === 'sold' ? (a, b) => b.s.sold - a.s.sold : (a, b) => b.s.issue - a.s.issue || b.s.sold - a.s.sold);
   $('count').textContent = `상품 ${rows.length}개` + (S.period ? ` · 판매 기준 ${S.period}` : '');
   const shown = rows.slice(0, S.limit);
   $('list').innerHTML = shown.length ? shown.map(cardHtml).join('') + (rows.length > S.limit ? `<button class="more" data-more="1">더 보기 (${rows.length - S.limit}개 남음)</button>` : '')
-    : '<div class="empty-msg">조건에 맞는 상품이 없어요.</div>';
+    : `<div class="empty-msg">${S.todayOnly ? '오늘은 아직 바뀐 칸이 없어요.' : '조건에 맞는 상품이 없어요.'}</div>`;
   selUi();
 }
 /* 12/4 사용자: 여러 칸 골라서 한 번에 품절 해제 (재고 숫자는 안 바뀜, 칸마다 기록 남김) */
@@ -705,14 +755,14 @@ function cardHtml({p, s}) {
       const z = by[sz]; if (!z) return '<td class="c none">·</td>';
       const i = cellInfo(p.name, c.color, z), dim = st && !st(i.lv) ? ' dim' : '';
       const sl = SEL.on ? (i.so ? (SEL.m[key(p.name, c.color, sz)] ? ' pick sel' : ' pick') : ' nopick') : '';   // 12/4: 골라서 품절 해제
-      return `<td class="c ${i.lv}${dim}${sl}" data-cell="${pi}" data-color="${esc(c.color)}" data-size="${esc(sz)}"><div class="n">${fmt(i.stock)}</div><div class="d">${esc(cellText(i))}</div>${i.plan ? `<span class="pl">예정 +${fmt(i.plan)}</span>` : ''}</td>`;
+      return `<td class="c ${i.lv}${dim}${sl}" data-cell="${pi}" data-color="${esc(c.color)}" data-size="${esc(sz)}"><div class="n">${fmt(i.stock)}</div><div class="d">${esc(cellText(i))}</div>${i.plan ? `<span class="pl">예정 +${fmt(i.plan)}</span>` : ''}${todayCell(key(p.name, c.color, sz))}</td>`;
     }).join('') + '</tr>';
   }).join('');
   const b = s.cnt;
   const badges = [b.neg && `<span class="badge neg">마이너스 ${b.neg}</span>`, b.zero && `<span class="badge zero">팔리는데 0 ${b.zero}</span>`,
     (b.low + b.last) && `<span class="badge low">곧 떨어짐 ${b.low + b.last}</span>`, b.out && `<span class="badge out">품절 ${b.out}</span>`].filter(Boolean).join(' ');
   return `<section class="card"><div class="chead"><span class="pname">${esc(norm(p.name))}</span><span class="cat">${esc(p.cat || '기타')}</span>${badges}
-    <div class="stats"><span>재고 <b>${fmt(s.total)}</b></span><span>2주 판매 <b>${fmt(s.sold)}</b></span>
+    <div class="stats"><span>재고 <b>${fmt(s.total)}</b></span><span>2주 판매 <b>${fmt(s.sold)}</b></span>${(t => (t.out ? `<span>오늘 출고 <b style="color:#d32f2f">${sgn(t.out)}</b></span>` : '') + (t.inn ? `<span>오늘 입고 <b style="color:#1565c0">${sgn(t.inn)}</b></span>` : '') + (t.fix ? `<span>수정 <b style="color:#777">${sgn(t.fix)}</b></span>` : ''))(todayOf(p))}
     ${SEL.on && soCells(p).length ? `<button class="btn sm" data-selp="${pi}">이 상품 품절 전부 선택</button>` : ''}<button class="btn sm" data-count="${pi}">재고조사</button><button class="btn sm" data-recv="${pi}">입고</button></div></div>
     <div class="mx"><table class="g"><thead><tr><th class="col">색상＼사이즈</th>${sizes.map(z => `<th>${esc(z)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div></section>`;
 }
@@ -2384,7 +2434,7 @@ function go(v) {
 }
 document.addEventListener('click', e => {
   const nv = e.target.closest('#nav button, #bnav button'); if (nv) { go(nv.dataset.v); return; }
-  const k = e.target.closest('.kpi'); if (k) { if (k.dataset.sort) { S.sort = 'sold'; S.status = 'all'; $('sort').value = 'sold'; } else S.status = S.status === k.dataset.st ? 'all' : k.dataset.st; S.limit = 40; renderHome(); return; }
+  const k = e.target.closest('.kpi'); if (k) { if (k.dataset.today) { todayToggle(); return; } if (k.dataset.sort) { S.sort = 'sold'; S.status = 'all'; $('sort').value = 'sold'; } else S.status = S.status === k.dataset.st ? 'all' : k.dataset.st; S.limit = 40; renderHome(); return; }
   const ch = e.target.closest('.chip'); if (ch) { S.cat = ch.dataset.cat; S.limit = 40; renderHome(); return; }
   if (e.target.closest('[data-more]')) { S.limit += 40; renderHome(); return; }
   const cb = e.target.closest('[data-count]'); if (cb) { CNT.name = S.inv[+cb.dataset.count].name; CNT.vals = {}; CNT.pi = +cb.dataset.count; go('count'); return; }
