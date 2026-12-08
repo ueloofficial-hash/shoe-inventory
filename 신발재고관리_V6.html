@@ -110,6 +110,7 @@ td.c .pl{display:block;font-size:10px;font-weight:800;color:var(--brand)}
 td.c.out .pl,td.c.neg .pl{color:#fff}
 .grip{cursor:grab;color:var(--sub);margin-right:6px;user-select:none;font-size:18px;line-height:1;padding:2px 4px;border-radius:6px} .grip:hover{background:var(--soft)}   /* 12/8 순서 끌기 */
 section.card.dragging{opacity:.4} section.card.drop-before{box-shadow:0 -4px 0 var(--brand)} section.card.drop-after{box-shadow:0 4px 0 var(--brand)}
+.mv{border:1px solid var(--line);background:var(--card,#fff);color:var(--sub);cursor:pointer;font-size:13px;line-height:1;padding:2px 5px;margin-right:3px;border-radius:6px} .mv:hover{color:var(--brand);border-color:var(--brand)}   /* 12/8 맨 위/맨 아래 */
 .ren{border:0;background:none;cursor:pointer;opacity:.45;font-size:13px;padding:2px 4px} .ren:hover{opacity:1} .orig{color:var(--sub);font-size:12px;margin-left:4px}
 td.c .td{display:block;font-size:10.5px;font-weight:800;line-height:1.15;white-space:nowrap}   /* 12/8 오늘 변화 */
 td.c .td .o{color:#d32f2f} td.c .td .i{color:#1565c0} td.c .td .f{color:#777}
@@ -718,7 +719,8 @@ async function orderMove(from, to, after) {     // from 상품을 to 상품 앞(
   if (liveBlock()) return;
   const mo = myOrder(), byK = {}; S.inv.forEach(p => { if (p) byK[nkey(p.name)] = norm(p.name); });
   const list = [...mo.keys()].filter(k => byK[k]).sort((a, b) => mo.get(a) - mo.get(b));
-  const fk = nkey(from), tk = nkey(to); if (fk === tk || !list.includes(fk) || !list.includes(tk)) return;
+  if (to === '#top' || to === '#end') to = to === '#top' ? byK[list[0]] : byK[list[list.length - 1]];   // 12/8 ⤒⤓ 맨 위/맨 아래
+  const fk = nkey(from), tk = nkey(to || ''); if (fk === tk || !list.includes(fk) || !list.includes(tk)) return;
   list.splice(list.indexOf(fk), 1); list.splice(list.indexOf(tk) + (after ? 1 : 0), 0, fk);
   S.cfg['상품순서'] = list.map(k => byK[k]); renderHome();
   try { await db.ref(PATH.cfg + '/상품순서').set(S.cfg['상품순서']); toast(`순서 바꿈: ${norm(from)}`); }
@@ -739,11 +741,22 @@ async function renameShow(pi) {
 }
 document.addEventListener('mousedown', e => { const g = e.target.closest('.grip'); if (g) { const c = g.closest('section.card'); if (c) c.draggable = true; } });
 document.addEventListener('dragstart', e => { const c = e.target.closest && e.target.closest('#list section.card[data-pn]'); if (!c || !c.draggable) return; DRG.on = true; DRG.name = c.dataset.pn; c.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', DRG.name); } catch (er) {} });
+const AS = {v: 0, t: 0, raf: 0};   // 12/8 끄는 중 자동 스크롤 (위 고정칸 바로 아래 / 화면 맨 아래에 가까이 가면)
+function asEdge(y) {
+  const top = Math.max(0, ...['header', '.home-top'].map(q => { const el = document.querySelector(q); return el ? el.getBoundingClientRect().bottom : 0; }));
+  const Z = 90, bot = innerHeight;
+  if (y < top + Z) return -Math.round(4 + 30 * Math.min(1, (top + Z - y) / Z));
+  if (y > bot - Z) return Math.round(4 + 30 * Math.min(1, (y - (bot - Z)) / Z));
+  return 0;
+}
+function asStop() { AS.v = 0; if (AS.raf) { clearInterval(AS.raf); AS.raf = 0; } }
+function asTick() { if (!DRG.on || !AS.v || Date.now() - AS.t > 250) { asStop(); return; } scrollBy(0, AS.v); }
+document.addEventListener('dragover', e => { if (!DRG.on) return; AS.v = asEdge(e.clientY); AS.t = Date.now(); if (AS.v && !AS.raf) AS.raf = setInterval(asTick, 16); });
 document.addEventListener('dragover', e => { if (!DRG.on) return; const c = e.target.closest('#list section.card[data-pn]'); document.querySelectorAll('.drop-before,.drop-after').forEach(x => { if (x !== c) x.classList.remove('drop-before', 'drop-after'); }); if (!c || c.dataset.pn === DRG.name) return; e.preventDefault(); const r = c.getBoundingClientRect(), af = e.clientY > r.top + r.height / 2; c.classList.toggle('drop-after', af); c.classList.toggle('drop-before', !af); });
 document.addEventListener('drop', e => { if (!DRG.on) return; const c = e.target.closest('#list section.card[data-pn]'); if (!c || c.dataset.pn === DRG.name) return; e.preventDefault(); const af = c.classList.contains('drop-after'); const from = DRG.name; dragEnd(); orderMove(from, c.dataset.pn, af); });
 document.addEventListener('dragend', () => { if (DRG.on) dragEnd(); });
 document.addEventListener('mouseup', () => { if (!DRG.on) document.querySelectorAll('#list section.card[draggable="true"]').forEach(x => { x.draggable = false; }); });   // 손잡이만 눌렀다 뗀 경우
-function dragEnd() { DRG.on = false; DRG.name = ''; document.querySelectorAll('#list section.card').forEach(x => { x.draggable = false; x.classList.remove('dragging', 'drop-before', 'drop-after'); }); }
+function dragEnd() { DRG.on = false; DRG.name = ''; asStop(); document.querySelectorAll('#list section.card').forEach(x => { x.draggable = false; x.classList.remove('dragging', 'drop-before', 'drop-after'); }); }
 
 const CAT_ORDER = ['등산화', '운동화', '키엘노엘', '겨울재고', '여름재고', '깔창,마스크', '썬코리아,U2R,신흥', '유니스타', '루나마틴', '메타다올', '그린블럭', '다이얼', '다사와', '자유고무', '도도', '앵거스', '품절', '한성무역'];
 
@@ -826,7 +839,7 @@ function cardHtml({p, s}) {
   const b = s.cnt;
   const badges = [b.neg && `<span class="badge neg">마이너스 ${b.neg}</span>`, b.zero && `<span class="badge zero">팔리는데 0 ${b.zero}</span>`,
     (b.low + b.last) && `<span class="badge low">곧 떨어짐 ${b.low + b.last}</span>`, b.out && `<span class="badge out">품절 ${b.out}</span>`].filter(Boolean).join(' ');
-  const dn = dname(p), grip = S.sort === 'mine' && !SEL.on ? `<span class="grip" title="끌어서 순서 바꾸기">⠿</span>` : '';   // 12/8
+  const dn = dname(p), grip = S.sort === 'mine' && !SEL.on ? `<span class="grip" title="끌어서 순서 바꾸기">⠿</span><button class="mv" data-mv="top" data-mvn="${esc(norm(p.name))}" title="맨 위로">⤒</button><button class="mv" data-mv="end" data-mvn="${esc(norm(p.name))}" title="맨 아래로">⤓</button>` : '';   // 12/8
   return `<section class="card" data-pn="${esc(norm(p.name))}"><div class="chead">${grip}<span class="pname">${esc(dn)}</span>${dn !== norm(p.name) ? `<span class="orig">(${esc(norm(p.name))})</span>` : ''}<button class="ren" data-rename="${pi}" title="화면에 보이는 이름 고치기">✏️</button><span class="cat">${esc(p.cat || '기타')}</span>${badges}
     <div class="stats"><span>재고 <b>${fmt(s.total)}</b></span><span>2주 판매 <b>${fmt(s.sold)}</b></span>${(t => (t.out ? `<span>오늘 출고 <b style="color:${t.out < 0 ? '#d32f2f' : '#777'}">${sgn(t.out)}</b></span>` : '') + (t.inn ? `<span>오늘 입고 <b style="color:${t.inn < 0 ? '#d32f2f' : '#1565c0'}">${sgn(t.inn)}</b></span>` : '') + (t.fix ? `<span>수정 <b style="color:${t.fix < 0 ? '#d32f2f' : '#777'}">${sgn(t.fix)}</b></span>` : ''))(todayOf(p))}
     ${SEL.on && soCells(p).length ? `<button class="btn sm" data-selp="${pi}">이 상품 품절 전부 선택</button>` : ''}<button class="btn sm" data-count="${pi}">재고조사</button><button class="btn sm" data-recv="${pi}">입고</button></div></div>
@@ -2506,6 +2519,7 @@ document.addEventListener('click', e => {
   const cb = e.target.closest('[data-count]'); if (cb) { CNT.name = S.inv[+cb.dataset.count].name; CNT.vals = {}; CNT.pi = +cb.dataset.count; go('count'); return; }
   const rb = e.target.closest('[data-recv]'); if (rb) { ONE.name = S.inv[+rb.dataset.recv].name; ONE.vals = {}; RT = 'one'; setRT(); go('recv'); return; }
   const rn = e.target.closest('[data-rename]'); if (rn) { renameShow(+rn.dataset.rename); return; }   // 12/8
+  const mv = e.target.closest('[data-mv]'); if (mv) { orderMove(mv.dataset.mvn, mv.dataset.mv === 'top' ? '#top' : '#end', mv.dataset.mv !== 'top'); return; }   // 12/8 ⤒⤓
   const sp = e.target.closest('[data-selp]'); if (sp) { selAdd(soCells(S.inv[+sp.dataset.selp])); return; }
   const td = e.target.closest('td.c[data-cell]');
   if (td && SEL.on) {             // 12/4: 고르기 중에는 창 대신 체크
