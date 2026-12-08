@@ -1000,6 +1000,110 @@ function renderCount() {
     <div class="muted" style="margin-top:8px;font-size:12.5px">빈 칸 = 안 셈 (그대로 둠). 0개면 0을 넣어 주세요.</div></div><div id="count-grid"></div>`;
   bindPicker('cp', pi => { CNT.pi = pi; CNT.name = S.inv[pi].name; CNT.vals = {}; renderCountGrid(); }, (a, b) => summarize(b.p).cnt.neg - summarize(a.p).cnt.neg);
   if (CNT.pi !== null) { $('cp-q').value = norm(CNT.name); renderCountGrid(); }
+  pasteBox();   // 12/8
+}
+/* 12/8 사용자: 카톡으로 오는 재고조사 글(상품 색상 / 사이즈 순서 숫자)을 붙여넣으면 미리보기 → 저장 */
+const PST = {txt: '', blocks: null, memo: ''};
+function pasteBox() {
+  const w = document.createElement('div'); w.className = 'card pad'; w.style.marginTop = '12px';
+  w.innerHTML = `<details id="cpaste-d" ${PST.txt ? 'open' : ''}><summary style="cursor:pointer;font-weight:800">📋 붙여넣기로 한 번에 (카톡 재고조사 글)</summary>
+    <p class="muted" style="font-size:12.5px;margin:8px 0">한 줄에 <b>상품 색상</b> (예: 530 블랙), 다음 줄에 <b>작은 사이즈부터 센 개수</b>. '/' 는 무시해요. 숫자 개수가 사이즈 수와 다르면 그 색상은 안 넣어요.</p>
+    <textarea id="cpaste" class="inp" style="width:100%;min-height:150px;font-family:inherit" placeholder="26.12.08 루바 재고&#10;&#10;530 블랙&#10;95 85 113 74 76 / 51 67 69 50 114 89">${esc(PST.txt)}</textarea>
+    <div class="row" style="margin-top:8px;gap:8px"><button class="btn pri" id="cpaste-read">읽기 (미리보기)</button><button class="btn" id="cpaste-clr">지우기</button></div>
+    <div id="cpaste-prev"></div></details>`;
+  $('count-box').appendChild(w);
+  $('cpaste').oninput = () => { PST.txt = $('cpaste').value; };
+  $('cpaste-read').onclick = () => { PST.txt = $('cpaste').value; pastePrev(); };
+  $('cpaste-clr').onclick = () => { PST.txt = ''; PST.blocks = null; $('cpaste').value = ''; $('cpaste-prev').innerHTML = ''; };
+  if (PST.blocks) pastePrev();
+}
+function pasteProd(t) {
+  const L = S.inv.map((p, i) => [p, i]).filter(([p]) => p && !p.hidden);
+  let m = L.filter(([p]) => nkey(p.name) === nkey(t));
+  if (!m.length) { const nm = (S.cfg && S.cfg['보이는이름']) || {}; m = L.filter(([p]) => { const r = nm[nmKey(p.name)]; return r && r.l && nkey(r.l) === nkey(t); }); }
+  return m.length === 1 ? m[0][1] : (m.length > 1 ? -2 : -1);
+}
+function pasteColor(p, t) {
+  const cols = (p.colors || []).map(x => x.color), one = L => L.length === 1 ? L[0] : null;
+  const ex = one(cols.filter(c => compact(c) === compact(t))); if (ex) return ex;
+  const a = colorAlias(p, t); if (a) return a;
+  if (compact(t) === '그레이') return one(cols.filter(c => compact(c) === 'grey'));
+  return null;
+}
+function pasteParse(txt) {
+  const lines = String(txt || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean), B = []; let memo = '', cur = null;
+  const isNum = s => /\d/.test(s) && /^[\d\s\/,.]+$/.test(s);
+  for (const ln of lines) {
+    if (isNum(ln)) {
+      if (!cur) { B.push({line: ln, err: '위에 상품·색상 줄이 없어요 → 안 넣어요', pop: 1}); continue; }
+      ln.replace(/\//g, ' ').split(/[\s,]+/).filter(Boolean).forEach(x => cur.nums.push(x));
+      continue;
+    }
+    const tk = ln.split(/\s+/); let hit = null;
+    for (let i = tk.length - 1; i >= 1 && !hit; i--) { const pi = pasteProd(tk.slice(0, i).join(' ')); if (pi >= 0) hit = {pi, color: tk.slice(i).join(' ')}; }
+    if (!hit && tk.length === 1 && pasteProd(tk[0]) >= 0) hit = {pi: pasteProd(tk[0]), color: ''};
+    if (!hit && cur && !cur.err && ln.replace(/\//g, ' ').split(/[\s,]+/).filter(x => /\d/.test(x)).length >= 2) { ln.replace(/\//g, ' ').split(/[\s,]+/).filter(Boolean).forEach(x => cur.nums.push(x)); continue; }   // 숫자 줄에 글자가 섞임 → 아래에서 '숫자가 아닌 게 있어요'
+    if (!hit) { if (!B.length && !memo) { memo = ln; continue; } cur = {line: ln, nums: [], err: '상품을 못 찾았어요'}; B.push(cur); continue; }
+    cur = {line: ln, nums: [], pi: hit.pi, colorTxt: hit.color}; B.push(cur);
+  }
+  const seen = new Set();
+  for (const b of B) {
+    if (b.err) continue;
+    const p = S.inv[b.pi]; b.name = p.name;
+    if (!b.colorTxt) { b.err = `색상이 없어요 (있는 색상: ${(p.colors || []).map(x => x.color).join(', ')})`; continue; }
+    const col = pasteColor(p, b.colorTxt); if (!col) { b.err = `'${b.colorTxt}' 색상을 못 찾았어요 (있는 색상: ${(p.colors || []).map(x => x.color).join(', ')})`; continue; }
+    b.color = col; const k = nkey(p.name) + '|' + nkey(col);
+    if (seen.has(k)) { b.err = '위에 같은 상품·색상이 또 있어요 → 두 번째는 안 넣어요'; b.pop = 1; continue; } seen.add(k);
+    const c = p.colors.find(x => x.color === col), zs = (c.sizes || []).slice().sort((a, b2) => sizeRank(a.size) - sizeRank(b2.size));
+    b.sizes = zs.map(z => ({size: String(z.size), cur: Number(z.stock) || 0}));
+    if (b.nums.some(x => !/^\d+$/.test(x))) { b.err = `숫자가 아닌 게 있어요: ${b.nums.filter(x => !/^\d+$/.test(x)).join(' ')} → 안 넣어요`; b.pop = 1; continue; }
+    if (b.nums.length !== zs.length) { b.err = `숫자 ${b.nums.length}개 ≠ 사이즈 ${zs.length}칸 (${zs.map(z => z.size).join(' ')}) → 안 넣어요`; b.pop = 1; continue; }
+    b.sizes.forEach((z, i) => { z.n = +b.nums[i]; });
+  }
+  return {memo, blocks: B};
+}
+function pastePrev() {
+  const {memo, blocks} = pasteParse(PST.txt); PST.blocks = blocks; PST.memo = memo;
+  const ok = blocks.filter(b => !b.err), bad = blocks.filter(b => b.err);
+  const nChg = ok.reduce((s, b) => s + b.sizes.filter(z => z.n !== z.cur).length, 0);
+  const prods = [...new Set(ok.map(b => b.name))], done = prods.filter(n => pasteAll(n, ok)), part = prods.filter(n => !pasteAll(n, ok));
+  const tbl = b => `<div style="margin:10px 0"><b>${esc(dname(S.inv[b.pi]))}</b>${dname(S.inv[b.pi]) !== norm(b.name) ? ` <span class="muted">(${esc(norm(b.name))})</span>` : ''} · ${esc(b.color)}${b.colorTxt && compact(b.colorTxt) !== compact(b.color) ? ` <span class="muted">(${esc(b.colorTxt)})</span>` : ''}
+    <div class="tbox"><table class="t"><tr><th></th>${b.sizes.map(z => `<th class="num">${esc(z.size)}</th>`).join('')}</tr>
+    <tr><td class="muted">지금</td>${b.sizes.map(z => `<td class="num">${fmt(z.cur)}</td>`).join('')}</tr>
+    <tr><td><b>센 개수</b></td>${b.sizes.map(z => `<td class="num"><b>${fmt(z.n)}</b></td>`).join('')}</tr>
+    <tr><td class="muted">차이</td>${b.sizes.map(z => { const d = z.n - z.cur; return `<td class="num" style="color:${d > 0 ? 'var(--good)' : d < 0 ? '#d32f2f' : 'var(--sub)'}">${d ? (d > 0 ? '+' : '') + d : '같음'}</td>`; }).join('')}</tr></table></div></div>`;
+  $('cpaste-prev').innerHTML = `<div style="margin-top:10px">
+    ${memo ? `<div class="muted">메모: <b>${esc(memo)}</b></div>` : ''}
+    ${bad.length ? `<div class="warnbox">⚠ 안 넣는 줄 ${bad.length}개<br>${bad.map(b => `· ${esc(b.line)} → ${esc(b.err)}`).join('<br>')}</div>` : ''}
+    ${part.length ? `<div class="warnbox" style="background:#fff8e1;border-color:#f2ad3d;color:#9a5200">색상 일부만 있어서 연두색 안 칠함: ${part.map(n => esc(norm(n)) + ' (빠진 색상: ' + esc(pasteMiss(n, ok).join(', ')) + ')').join(' / ')}</div>` : ''}
+    ${ok.map(tbl).join('')}
+    <div class="sticky-act"><span class="muted">${ok.length}개 색상 읽음 · 바뀌는 칸 <b>${nChg}</b> · 연두색 ${done.length}개 상품</span><span style="margin-left:auto"></span><button class="btn pri" id="cpaste-save" ${ok.length ? '' : 'disabled'}>재고조사 저장</button></div></div>`;
+  if (ok.length) $('cpaste-save').onclick = pasteSave;
+  const pop = bad.filter(b => b.pop);   // 12/8 사용자: 숫자 개수 틀림·같은 색상 두 번·숫자 아닌 글자 → 경고 창
+  if (pop.length) confirmBox(`⚠ 안 넣는 줄 ${pop.length}개 — 확인해 주세요`, `<div class="warnbox" style="margin:0">${pop.map(b => `· <b>${esc(b.line)}</b><br>&nbsp;&nbsp;→ ${esc(b.err)}`).join('<br>')}</div><p class="muted" style="margin-top:8px">이 줄은 빼고 저장돼요. 고치려면 글을 고친 뒤 다시 [읽기]를 누르세요.</p>`, '확인');
+}
+function pasteMiss(name, ok) { const p = S.inv[findProd(name)]; const have = new Set(ok.filter(b => b.name === name).map(b => b.color)); return (p.colors || []).filter(c => (c.sizes || []).length && !have.has(c.color)).map(c => c.color); }
+function pasteAll(name, ok) { return pasteMiss(name, ok).length === 0; }
+async function pasteSave() {
+  if (liveBlock()) return;
+  const {memo, blocks} = pasteParse(PST.txt);   // 저장 직전 최신 재고로 다시 읽음
+  const ok = blocks.filter(b => !b.err), bad = blocks.filter(b => b.err);
+  if (!ok.length) return;
+  const rows = []; ok.forEach(b => b.sizes.forEach(z => { if (z.n !== z.cur) rows.push({product: b.name, color: b.color, size: z.size, before: z.cur, after: z.n}); }));
+  const plus = rows.reduce((s, r) => s + Math.max(0, r.after - r.before), 0), minus = rows.reduce((s, r) => s + Math.min(0, r.after - r.before), 0);
+  const prods = [...new Set(ok.map(b => b.name))], done = prods.filter(n => pasteAll(n, ok));
+  const yes = await confirmBox('붙여넣기 재고조사 저장', `<p>${ok.length}개 색상, <b>${rows.length}칸</b>이 바뀌어요. <b style="color:var(--good)">+${plus}</b> / <b style="color:var(--bad)">${minus}</b></p>
+    <p>연두색(조사 끝): ${done.length ? done.map(n => esc(norm(n))).join(', ') : '없음'}</p>${bad.length ? `<div class="warnbox">⚠ 안 넣는 줄 ${bad.length}개는 빼고 저장해요<br>${bad.map(b => `· ${esc(b.line)} → ${esc(b.err)}`).join('<br>')}</div>` : ''}`, '저장');
+  if (!yes) return;
+  if (rows.length) {
+    const r = await writeChanges(rows.map(x => ({product: x.product, color: x.color, size: x.size, mode: 'set', value: x.after})), '재고조사', memo || '붙여넣기 재고조사');
+    if (!r) return;
+    const okP = new Set(r.done.map(d => nkey(d.product)));
+    if (r.fails.length) toast('일부 저장 실패: ' + r.fails.map(f => f.join(' ')).join(', '), true);
+    for (const n of done) if (okP.has(nkey(n)) || !rows.some(x => nkey(x.product) === nkey(n))) await ccMark(n);
+    toast(`재고조사 저장: ${r.done.length}칸 · 연두색 ${done.length}개 상품`);
+  } else { for (const n of done) await ccMark(n); toast(`센 개수가 전부 같아요 · 연두색 ${done.length}개 상품`); }
+  PST.txt = ''; PST.blocks = null; if ($('cpaste')) { $('cpaste').value = ''; $('cpaste-prev').innerHTML = ''; }
 }
 function renderCountGrid(keepFocus) {
   const pi = findProd(CNT.name); if (pi < 0) { $('count-grid').innerHTML = ''; return; }
