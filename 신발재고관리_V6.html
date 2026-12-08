@@ -96,7 +96,7 @@ textarea{width:100%;min-height:140px;font-family:ui-monospace,Consolas,monospace
 .pill.warn{background:var(--low);color:var(--low-ink)} .pill.blue{background:var(--brand-soft);color:var(--brand)}
 
 /* 요약 */
-.kpis{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:10px;margin:14px 0}   /* 12/8: '오늘 출고' 타일 추가로 7→8칸 (한 줄 유지) */
+.kpis{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:10px;margin:14px 0}   /* 12/8: '오늘 출고' 타일 추가로 7→8칸 (한 줄 유지) */
 .home-top{position:sticky;top:var(--hh,60px);z-index:20;background:var(--bg);padding-top:1px;border-bottom:1px solid var(--line)}   /* 12/8 사용자: 위 고정 */
 .home-top .kpis{margin:10px 0 8px}
 @media (max-width:760px),(max-height:650px){.home-top{position:static;border-bottom:0}}   /* 작은 화면은 고정하면 표가 안 보여서 고정 안 함 */
@@ -115,6 +115,10 @@ section.card.dragging{opacity:.4} section.card.drop-before{box-shadow:0 -4px 0 v
 td.c .td{display:block;font-size:10.5px;font-weight:800;line-height:1.15;white-space:nowrap}   /* 12/8 오늘 변화 */
 td.c .td .o{color:#d32f2f} td.c .td .i{color:#1565c0} td.c .td .f{color:#777}
 td.c.out .td span,td.c.neg .td span{color:#fff}
+/* 12/8 재고조사 끝난 상품 = 카드(큰 한 칸) 전체 연한 연두색 (사이즈 칸 색은 그대로) */
+section.card.ccdone{background:#e4f6d6;border:2px solid #8fcf6e}
+.badge.ccb{background:#c9efb0;color:#1e6b1a;border:1px solid #8fcf6e}
+@media (prefers-color-scheme:dark){section.card.ccdone{background:#1c3317;border-color:#4c8a3a} .badge.ccb{background:#1f3a1a;color:#cdeec0}}
 @media (max-width:1100px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:560px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}}
 .kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;box-shadow:var(--shadow);text-align:left;cursor:pointer}
@@ -271,6 +275,7 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
       <span class="muted" id="count"></span>
       <button class="btn" id="today-btn" style="margin-left:auto" onclick="todayToggle()" title="오늘 출고·입고·수정으로 숫자가 바뀐 상품만 보여요">📋 오늘 바뀐 것만</button>   <!-- 12/8 사용자 요청 -->
       <button class="btn" onclick="todayXls()" title="오늘 바뀐 칸을 상품·색상·사이즈별 엑셀로 받아요">⬇ 오늘 변화 엑셀</button>
+      <button class="btn" onclick="ccReset()" title="연두색(재고조사 끝난 상품) 표시를 모두 지우고 새 재고조사를 시작해요. 재고 숫자는 안 바뀌어요">🟩 새 재고조사 시작</button>   <!-- 12/8 사용자 요청 -->
       <button class="btn" id="sel-btn" onclick="selToggle()" title="품절 표시된 칸을 여러 개 골라 한 번에 풀어요">☑ 골라서 품절 해제</button>   <!-- 12/4 사용자 요청 -->
       <button class="btn pri" onclick="outRefresh()" title="수집이 끝난 뒤 누르면 오늘 출고를 계산해요. 확인하고 [반영하기]를 눌러야 재고에서 빠져요">🔄 오늘 출고 갱신</button>   <!-- 12/3 사용자 요청 -->
     </div>
@@ -282,6 +287,7 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
       <span><i class="sw" style="background:var(--none)"></i>재고 0 · 최근 판매 없음</span>
       <span><i class="sw" style="background:var(--out)"></i>품절</span>
       <span><i class="sw" style="background:var(--neg)"></i>마이너스 (재고조사)</span>
+      <span><i class="sw" style="background:#dcf5c9;border-color:#8fcf6e"></i>재고조사 끝난 상품 (카드 전체)</span>   <!-- 12/8 -->
     </div>
     <div id="sel-top" class="hidden"></div>
     <div id="list"></div>
@@ -704,6 +710,26 @@ addEventListener('resize', hhSet); addEventListener('load', hhSet); hhSet();
 /* 12/8 사용자: 상품 카드 순서 끌어서 바꾸기 + 보이는 이름 고치기
    - 순서: 설정/상품순서 = [진짜 이름…] (5명 같이). 재고·상품 목록 순서는 안 바꿈. 목록에 없는 상품은 분류(시트 탭) → 이름 순으로 뒤에
    - 이름: 설정/보이는이름/{키} = {n: 진짜 이름, l: 보이는 이름}. 진짜 이름(출고 매칭·기록·이름표·시트 비교에 쓰는 것)은 안 바꿈 */
+/* 12/8 사용자: 재고조사 끝난 상품 = 카드(큰 한 칸) 전체 연한 연두색. 사이즈 칸별로는 안 칠함.
+   재고조사 화면에서 그 상품을 저장하면 '조사 끝' (설정/재고조사표시/p 에만 저장, 재고 숫자는 안 건드림) */
+const ccMap = () => (S.cfg && S.cfg['재고조사표시'] && S.cfg['재고조사표시'].p) || {};
+function ccOf(p) { return {all: !!ccMap()[nmKey(p.name)]}; }
+async function ccMark(name) {
+  try { await db.ref(PATH.cfg + '/재고조사표시/p/' + nmKey(name)).set({n: norm(name), at: Date.now(), by: S.user.email || ''}); return true; }
+  catch (er) { toast('재고조사 표시 저장 실패: ' + er.message, true); return false; }
+}
+function ccTodo() { S.ccTodo = !S.ccTodo; S.limit = 40; renderHome(); }
+async function ccReset() {
+  if (liveBlock()) return;
+  const n = Object.keys(ccMap()).length;
+  const ok = await confirmBox('새 재고조사 시작', `<p>연두색 표시 <b>${fmt(n)}개 상품</b>을 모두 지워요. <b>재고 숫자는 안 바뀌어요.</b></p><p class="muted">다음 재고조사를 처음부터 할 때만 누르세요. 5명 모두 화면에서 지워져요.</p>`, '지우고 새로 시작', true);
+  if (!ok) return;
+  try {
+    await db.ref(PATH.cfg + '/재고조사표시').set({start: {at: Date.now(), by: S.user.email || ''}});
+    await db.ref(`${PATH.log}/${today()}/cc${uid()}`).set({at: Date.now(), by: S.user.email || '', type: '수정', product: '-', color: '-', size: '-', before: 0, after: 0, delta: 0, memo: `새 재고조사 시작 (연두색 표시 ${n}개 상품 지움)`});
+    S.ccTodo = false; toast('연두색 표시를 지웠어요. 새 재고조사를 시작하세요');
+  } catch (er) { toast('지우기 실패: ' + er.message, true); }
+}
 const DRG = {on: false, name: ''};
 const nmKey = n => norm(n).replace(/[.#$\[\]\/]/g, c => '_' + c.charCodeAt(0));
 function dname(p) { const m = (S.cfg && S.cfg['보이는이름']) || {}; const r = m[nmKey(p.name)]; return r && r.l ? r.l : norm(p.name); }
@@ -774,7 +800,9 @@ function renderHome() {
     ['neg', '마이너스', fmt(nNeg) + '칸', '재고조사 필요'], ['sales', '최근 2주 출고', fmt(sold) + '켤레', `하루 평균 ${fmt(Math.round(sold / S.days))}켤레`], ['plan', '입고 예정', fmt(planTotal()) + '켤레', `아직 안 온 주문 ${openPlans().length}건`]];
   const TT = Object.values(S.tday).reduce((s, o) => { s.out += o.out; s.inn += o.inn; if (o.out || o.inn || o.fix) s.n++; return s; }, {out: 0, inn: 0, n: 0});   // 12/8: 오늘 변화 칸
   K.unshift(['today', '오늘 출고', fmt(-TT.out) + '켤레', `입고 +${fmt(TT.inn)} · 바뀐 칸 ${fmt(TT.n)} · 누르면 그 상품만`]);
-  $('kpis').innerHTML = K.map(([id, l, n, h]) => `<button class="kpi ${S.status === id || (id === 'today' && S.todayOnly) ? 'on' : ''}" ${id === 'today' ? 'data-today="1"' : id === 'sales' ? 'data-sort="sold"' : id === 'plan' ? 'data-goplan="1"' : `data-st="${id}"`}>
+  const ccN = prods.filter(p => ccOf(p).all).length;   // 12/8 재고조사 끝난 상품 수
+  K.push(['cc', '재고조사 끝', `${fmt(ccN)}/${fmt(prods.length)}`, S.ccTodo ? '✖ 누르면 전체 보기' : `남은 상품 ${fmt(prods.length - ccN)}개 · 누르면 안 한 것만`]);
+  $('kpis').innerHTML = K.map(([id, l, n, h]) => `<button class="kpi ${S.status === id || (id === 'today' && S.todayOnly) || (id === 'cc' && S.ccTodo) ? 'on' : ''}" ${id === 'today' ? 'data-today="1"' : id === 'cc' ? 'data-cc="1"' : id === 'sales' ? 'data-sort="sold"' : id === 'plan' ? 'data-goplan="1"' : `data-st="${id}"`}>
     <div class="lbl">${STATUS[id] && STATUS[id].dot ? `<i class="dot ${STATUS[id].dot}"></i>` : ''}${l}</div><div class="num">${n}</div><div class="hint">${h}</div></button>`).join('');
   const cats = {}; prods.forEach(p => { cats[p.cat || '기타'] = (cats[p.cat || '기타'] || 0) + 1; });
   const co = c => { const i = CAT_ORDER.indexOf(c); return i < 0 ? 999 : i; };   // 12/8 사용자: 구글시트 탭 순서대로 (시트에 없는 분류는 맨 뒤, 개수 많은 순)
@@ -785,6 +813,7 @@ function renderHome() {
   if (q) rows = rows.filter(({p}) => nkey(p.name).includes(q) || nkey(dname(p)).includes(q) || (p.colors || []).some(c => nkey(c.color).includes(q)));   // 12/8: 보이는 이름으로도 검색
   if (S.status !== 'all') rows = rows.filter(({p}) => (p.colors || []).some(c => (c.sizes || []).some(z => STATUS[S.status].match(cellInfo(p.name, c.color, z).lv))));
   if (S.todayOnly) rows = rows.filter(({p}) => todayOf(p).n > 0);   // 12/8: 오늘 바뀐 것만
+  if (S.ccTodo) rows = rows.filter(({p}) => !ccOf(p).all);   // 12/8: 재고조사 안 끝난 것만
   const tb = $('today-btn'); if (tb) tb.textContent = S.todayOnly ? '✖ 전체 보기' : '📋 오늘 바뀐 것만';
   const mo = S.sort === 'mine' ? myOrder() : null;
   rows.sort(S.sort === 'mine' ? (a, b) => mo.get(nkey(a.p.name)) - mo.get(nkey(b.p.name))
@@ -793,7 +822,7 @@ function renderHome() {
   $('count').textContent = `상품 ${rows.length}개` + (S.period ? ` · 판매 기준 ${S.period}` : '');
   const shown = rows.slice(0, S.limit);
   $('list').innerHTML = shown.length ? shown.map(cardHtml).join('') + (rows.length > S.limit ? `<button class="more" data-more="1">더 보기 (${rows.length - S.limit}개 남음)</button>` : '')
-    : `<div class="empty-msg">${S.todayOnly ? '오늘은 아직 바뀐 칸이 없어요.' : '조건에 맞는 상품이 없어요.'}</div>`;
+    : `<div class="empty-msg">${S.ccTodo ? '재고조사 안 한 상품이 없어요. 다 끝났어요 ✅' : S.todayOnly ? '오늘은 아직 바뀐 칸이 없어요.' : '조건에 맞는 상품이 없어요.'}</div>`;
   selUi();
 }
 /* 12/4 사용자: 여러 칸 골라서 한 번에 품절 해제 (재고 숫자는 안 바뀜, 칸마다 기록 남김) */
@@ -836,11 +865,11 @@ function cardHtml({p, s}) {
       return `<td class="c ${i.lv}${dim}${sl}" data-cell="${pi}" data-color="${esc(c.color)}" data-size="${esc(sz)}"><div class="n">${fmt(i.stock)}</div><div class="d">${esc(cellText(i))}</div>${i.plan ? `<span class="pl">예정 +${fmt(i.plan)}</span>` : ''}${todayCell(key(p.name, c.color, sz))}</td>`;
     }).join('') + '</tr>';
   }).join('');
-  const b = s.cnt;
-  const badges = [b.neg && `<span class="badge neg">마이너스 ${b.neg}</span>`, b.zero && `<span class="badge zero">팔리는데 0 ${b.zero}</span>`,
+  const b = s.cnt, co = ccOf(p);
+  const badges = [co.all ? `<span class="badge ccb">✅ 조사 끝</span>` : '', b.neg && `<span class="badge neg">마이너스 ${b.neg}</span>`, b.zero && `<span class="badge zero">팔리는데 0 ${b.zero}</span>`,
     (b.low + b.last) && `<span class="badge low">곧 떨어짐 ${b.low + b.last}</span>`, b.out && `<span class="badge out">품절 ${b.out}</span>`].filter(Boolean).join(' ');
   const dn = dname(p), grip = S.sort === 'mine' && !SEL.on ? `<span class="grip" title="끌어서 순서 바꾸기">⠿</span><button class="mv" data-mv="top" data-mvn="${esc(norm(p.name))}" title="맨 위로">⤒</button><button class="mv" data-mv="end" data-mvn="${esc(norm(p.name))}" title="맨 아래로">⤓</button>` : '';   // 12/8
-  return `<section class="card" data-pn="${esc(norm(p.name))}"><div class="chead">${grip}<span class="pname">${esc(dn)}</span>${dn !== norm(p.name) ? `<span class="orig">(${esc(norm(p.name))})</span>` : ''}<button class="ren" data-rename="${pi}" title="화면에 보이는 이름 고치기">✏️</button><span class="cat">${esc(p.cat || '기타')}</span>${badges}
+  return `<section class="card${co.all ? ' ccdone' : ''}" data-pn="${esc(norm(p.name))}"><div class="chead">${grip}<span class="pname">${esc(dn)}</span>${dn !== norm(p.name) ? `<span class="orig">(${esc(norm(p.name))})</span>` : ''}<button class="ren" data-rename="${pi}" title="화면에 보이는 이름 고치기">✏️</button><span class="cat">${esc(p.cat || '기타')}</span>${badges}
     <div class="stats"><span>재고 <b>${fmt(s.total)}</b></span><span>2주 판매 <b>${fmt(s.sold)}</b></span>${(t => (t.out ? `<span>오늘 출고 <b style="color:${t.out < 0 ? '#d32f2f' : '#777'}">${sgn(t.out)}</b></span>` : '') + (t.inn ? `<span>오늘 입고 <b style="color:${t.inn < 0 ? '#d32f2f' : '#1565c0'}">${sgn(t.inn)}</b></span>` : '') + (t.fix ? `<span>수정 <b style="color:${t.fix < 0 ? '#d32f2f' : '#777'}">${sgn(t.fix)}</b></span>` : ''))(todayOf(p))}
     ${SEL.on && soCells(p).length ? `<button class="btn sm" data-selp="${pi}">이 상품 품절 전부 선택</button>` : ''}<button class="btn sm" data-count="${pi}">재고조사</button><button class="btn sm" data-recv="${pi}">입고</button></div></div>
     <div class="mx"><table class="g"><thead><tr><th class="col">색상＼사이즈</th>${sizes.map(z => `<th>${esc(z)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div></section>`;
@@ -983,13 +1012,18 @@ function renderCountGrid(keepFocus) {
 async function countSave() {
   const p = S.inv[findProd(CNT.name)]; const rows = [];
   (p.colors || []).forEach(c => (c.sizes || []).forEach(z => { const v = CNT.vals[key(p.name, c.color, z.size)]; if (v !== undefined && v !== '' && +v !== (Number(z.stock) || 0)) rows.push({color: c.color, size: z.size, before: Number(z.stock) || 0, after: +v}); }));
-  if (!rows.length) { toast('바뀐 칸이 없어요 (센 개수가 전부 지금 재고와 같아요)'); return; }
+  const seen = Object.entries(CNT.vals).filter(([k, v]) => v !== '' && v !== undefined && k.startsWith(norm(p.name) + '|')).length;   // 12/8 입력한 칸 수 (같은 숫자도)
+  if (!rows.length) {
+    if (!seen || liveBlock()) return;
+    if (await ccMark(p.name)) { toast(`${norm(p.name)} 재고조사 끝 표시 (센 개수가 전부 지금 재고와 같아요)`); CNT.vals = {}; renderCountGrid(); }
+    return;
+  }
   const plus = rows.reduce((s, r) => s + Math.max(0, r.after - r.before), 0), minus = rows.reduce((s, r) => s + Math.min(0, r.after - r.before), 0);
   const ok = await confirmBox(`${norm(p.name)} 재고조사 저장`, `<p>${rows.length}칸이 바뀌어요. <b style="color:var(--good)">+${plus}</b> / <b style="color:var(--bad)">${minus}</b></p>
     <div class="tbox" style="max-height:240px"><table class="t"><tr><th>색상</th><th>사이즈</th><th>지금</th><th>센 개수</th><th>차이</th></tr>${rows.map(r => `<tr><td>${esc(r.color)}</td><td>${esc(r.size)}</td><td class="num">${r.before}</td><td class="num">${r.after}</td><td class="num" style="color:${r.after > r.before ? 'var(--good)' : 'var(--bad)'}">${r.after > r.before ? '+' : ''}${r.after - r.before}</td></tr>`).join('')}</table></div>`, '저장');
   if (!ok) return;
   const r = await writeChanges(rows.map(x => ({product: p.name, color: x.color, size: x.size, mode: 'set', value: x.after})), '재고조사', $('cnt-memo').value.trim());
-  if (r && r.done.length) { toast(`재고조사 저장: ${r.done.length}칸`); CNT.vals = {}; renderCountGrid(); }
+  if (r && r.done.length) { await ccMark(p.name); toast(`재고조사 저장: ${r.done.length}칸`); CNT.vals = {}; renderCountGrid(); }
 }
 
 /* ════════ 화면: 입고 ════════ */
@@ -2513,7 +2547,7 @@ function go(v) {
 }
 document.addEventListener('click', e => {
   const nv = e.target.closest('#nav button, #bnav button'); if (nv) { go(nv.dataset.v); return; }
-  const k = e.target.closest('.kpi'); if (k) { if (k.dataset.today) { todayToggle(); return; } if (k.dataset.sort) { S.sort = 'sold'; S.status = 'all'; $('sort').value = 'sold'; } else S.status = S.status === k.dataset.st ? 'all' : k.dataset.st; S.limit = 40; renderHome(); return; }
+  const k = e.target.closest('.kpi'); if (k) { if (k.dataset.today) { todayToggle(); return; } if (k.dataset.cc) { ccTodo(); return; } if (k.dataset.sort) { S.sort = 'sold'; S.status = 'all'; $('sort').value = 'sold'; } else S.status = S.status === k.dataset.st ? 'all' : k.dataset.st; S.limit = 40; renderHome(); return; }
   const ch = e.target.closest('.chip'); if (ch) { S.cat = ch.dataset.cat; S.limit = 40; renderHome(); return; }
   if (e.target.closest('[data-more]')) { S.limit += 40; renderHome(); return; }
   const cb = e.target.closest('[data-count]'); if (cb) { CNT.name = S.inv[+cb.dataset.count].name; CNT.vals = {}; CNT.pi = +cb.dataset.count; go('count'); return; }
