@@ -1914,7 +1914,7 @@ async function readGo() {
     if (!d.rows.length) return;
     d.fp = docFp(d);
     const old = S.seen[d.fp];
-    if (old) d.warns.unshift(`이미 저장한 서류 같아요 (${new Date(old.at).toLocaleDateString('ko-KR')} ${(old.by || '').split('@')[0]} · ${old.kind || ''}). 두 번 넣지 않게 확인하세요.`);
+    if (old) d.warns.unshift(`이미 저장한 서류 같아요 (${new Date(old.at).toLocaleDateString('ko-KR')} ${new Date(old.at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute: '2-digit', hour12: false})} ${(old.by || '').split('@')[0]} · ${old.kind || ''}). 두 번 넣지 않게 확인하세요.`);
     if (fps[d.fp]) d.warns.unshift(`이번에 올린 사진 중 "${fps[d.fp]}"과(와) 내용이 같아요 (같은 사진 두 번?).`);
     else fps[d.fp] = d.title;
   });
