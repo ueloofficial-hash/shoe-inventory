@@ -108,6 +108,9 @@ textarea{width:100%;min-height:140px;font-family:ui-monospace,Consolas,monospace
 .thumbs img{height:64px;border-radius:8px;border:1px solid var(--line)}
 td.c .pl{display:block;font-size:10px;font-weight:800;color:var(--brand)}
 td.c.out .pl,td.c.neg .pl{color:#fff}
+.grip{cursor:grab;color:var(--sub);margin-right:6px;user-select:none;font-size:18px;line-height:1;padding:2px 4px;border-radius:6px} .grip:hover{background:var(--soft)}   /* 12/8 순서 끌기 */
+section.card.dragging{opacity:.4} section.card.drop-before{box-shadow:0 -4px 0 var(--brand)} section.card.drop-after{box-shadow:0 4px 0 var(--brand)}
+.ren{border:0;background:none;cursor:pointer;opacity:.45;font-size:13px;padding:2px 4px} .ren:hover{opacity:1} .orig{color:var(--sub);font-size:12px;margin-left:4px}
 td.c .td{display:block;font-size:10.5px;font-weight:800;line-height:1.15;white-space:nowrap}   /* 12/8 오늘 변화 */
 td.c .td .o{color:#d32f2f} td.c .td .i{color:#1565c0} td.c .td .f{color:#777}
 td.c.out .td span,td.c.neg .td span{color:#fff}
@@ -262,7 +265,7 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
     <div class="bar"><div class="chips" id="cats"></div></div>
     </div>
     <div class="bar">
-      <select id="sort" aria-label="정렬"><option value="issue">문제 많은 순</option><option value="sold">많이 팔린 순</option><option value="name" selected>이름 순</option></select>
+      <select id="sort" aria-label="정렬"><option value="mine" selected>내가 정한 순서 (⠿ 끌어서 바꿈)</option><option value="issue">문제 많은 순</option><option value="sold">많이 팔린 순</option><option value="name">이름 순</option></select>
       <select id="warn" aria-label="곧 떨어짐 기준"><option value="3">3일 안 소진 → 주황</option><option value="7" selected>7일 안 소진 → 주황</option><option value="14">14일 안 소진 → 주황</option></select>
       <span class="muted" id="count"></span>
       <button class="btn" id="today-btn" style="margin-left:auto" onclick="todayToggle()" title="오늘 출고·입고·수정으로 숫자가 바뀐 상품만 보여요">📋 오늘 바뀐 것만</button>   <!-- 12/8 사용자 요청 -->
@@ -462,7 +465,7 @@ if (window.__TEST_MODE) document.getElementById('testbar').classList.remove('hid
 
 /* ════════ 상태 ════════ */
 const S = {inv: [], updatedAt: 0, loaded: false, so: {}, sales: {}, days: 14, period: '', logs: {}, plans: {}, planMap: {}, cfg: {}, seen: {},
-           q: '', cat: '전체', status: 'all', sort: 'name', warn: 7, limit: 40, view: 'home', user: null};
+           q: '', cat: '전체', status: 'all', sort: 'mine', warn: 7, limit: 40, view: 'home', user: null};
 
 /* ════════ 도구 ════════ */
 const norm = s => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -525,7 +528,7 @@ function start() {
   }, err => lockScreen('불러오기 실패: ' + err.message + ' (권한이 없는 계정일 수 있어요)'));
   db.ref(PATH.so).on('value', snap => { const m = {}; Object.entries(snap.val() || {}).forEach(([id, r]) => { if (r && r.product) m[key(r.product, r.color, r.size)] = Object.assign({id}, r); }); S.so = m; if (S.loaded) refresh(); });
   db.ref(PATH.plan).on('value', snap => { S.plans = snap.val() || {}; buildPlanMap(); if (S.loaded) refresh(); if (S.view === 'recv' && RT === 'plan') renderPlans(); });
-  db.ref(PATH.cfg).on('value', snap => { S.cfg = snap.val() || {}; aiState(); });
+  db.ref(PATH.cfg).on('value', snap => { S.cfg = snap.val() || {}; aiState(); if (S.loaded && S.view === 'home' && !DRG.on) renderHome(); });   // 12/8: 상품 순서·보이는 이름 바뀌면 바로
   db.ref(PATH.seen).on('value', snap => { S.seen = snap.val() || {}; });
   db.ref(PATH.nm).on('value', snap => { nmSet(snap.val()); if (S.view === 'prod') nmList(); });
   db.ref(PATH.sales).on('value', snap => { const s = snap.val(); if (s && (s['판매'] || s['목록'])) { S.sales = {}; const addS = (p, c, z, n) => { const kk = key(p, c, z); S.sales[kk] = (S.sales[kk] || 0) + (+n || 0); }; if (s['목록']) Object.values(s['목록']).forEach(r => addS(r[0], r[1], r[2], r[3])); else Object.entries(s['판매']).forEach(([k, n]) => addS(...k.split('|'), n)); S.days = s['영업일'] || 14; S.period = (s['기간'] || []).join(' ~ '); if (S.loaded) refresh(); } });
@@ -697,6 +700,51 @@ function hhSet() { const h = document.querySelector('header'); if (h) document.d
 addEventListener('resize', hhSet); addEventListener('load', hhSet); hhSet();
 
 // 12/8 사용자: 분류 칩 = 구글시트 탭 순서 (12/8 시트에서 읽은 순서. 가격·키엘노엘오더내역 탭은 상품 없음)
+/* 12/8 사용자: 상품 카드 순서 끌어서 바꾸기 + 보이는 이름 고치기
+   - 순서: 설정/상품순서 = [진짜 이름…] (5명 같이). 재고·상품 목록 순서는 안 바꿈. 목록에 없는 상품은 분류(시트 탭) → 이름 순으로 뒤에
+   - 이름: 설정/보이는이름/{키} = {n: 진짜 이름, l: 보이는 이름}. 진짜 이름(출고 매칭·기록·이름표·시트 비교에 쓰는 것)은 안 바꿈 */
+const DRG = {on: false, name: ''};
+const nmKey = n => norm(n).replace(/[.#$\[\]\/]/g, c => '_' + c.charCodeAt(0));
+function dname(p) { const m = (S.cfg && S.cfg['보이는이름']) || {}; const r = m[nmKey(p.name)]; return r && r.l ? r.l : norm(p.name); }
+function myOrder() {
+  const saved = (S.cfg && S.cfg['상품순서']) || [], m = new Map();
+  (Array.isArray(saved) ? saved : Object.values(saved)).forEach(n => { const k = nkey(n); if (!m.has(k)) m.set(k, m.size); });
+  const co = c => { const i = CAT_ORDER.indexOf(c); return i < 0 ? 999 : i; };
+  S.inv.filter(p => p && !m.has(nkey(p.name))).sort((a, b) => co(a.cat || '기타') - co(b.cat || '기타') || norm(a.name).localeCompare(norm(b.name), 'ko', {numeric: true}))
+    .forEach(p => m.set(nkey(p.name), m.size));
+  return m;
+}
+async function orderMove(from, to, after) {     // from 상품을 to 상품 앞(또는 뒤)으로
+  if (liveBlock()) return;
+  const mo = myOrder(), byK = {}; S.inv.forEach(p => { if (p) byK[nkey(p.name)] = norm(p.name); });
+  const list = [...mo.keys()].filter(k => byK[k]).sort((a, b) => mo.get(a) - mo.get(b));
+  const fk = nkey(from), tk = nkey(to); if (fk === tk || !list.includes(fk) || !list.includes(tk)) return;
+  list.splice(list.indexOf(fk), 1); list.splice(list.indexOf(tk) + (after ? 1 : 0), 0, fk);
+  S.cfg['상품순서'] = list.map(k => byK[k]); renderHome();
+  try { await db.ref(PATH.cfg + '/상품순서').set(S.cfg['상품순서']); toast(`순서 바꿈: ${norm(from)}`); }
+  catch (er) { toast('순서 저장 실패: ' + er.message, true); }
+}
+async function renameShow(pi) {
+  if (liveBlock()) return;
+  const p = S.inv[pi]; if (!p) return;
+  const cur = dname(p), v = prompt(`'${norm(p.name)}' 화면에 보이는 이름\n(비우고 확인 = 원래 이름으로. 출고 계산·기록에 쓰는 진짜 이름은 안 바뀌어요)`, cur);
+  if (v === null) return;
+  const l = v.trim(), nl = l && l !== norm(p.name) ? l : '';
+  if ((nl || norm(p.name)) === cur) return;
+  try {
+    await db.ref(PATH.cfg + '/보이는이름/' + nmKey(p.name)).set(nl ? {n: norm(p.name), l: nl, by: S.user.email || '', at: Date.now()} : null);
+    await db.ref(`${PATH.log}/${today()}/nm${uid()}`).set({at: Date.now(), by: S.user.email || '', type: '수정', product: norm(p.name), color: '-', size: '-', before: 0, after: 0, delta: 0, memo: `보이는 이름: ${cur} → ${nl || norm(p.name)}`});
+    toast(nl ? `보이는 이름: ${nl}` : '원래 이름으로 돌렸어요');
+  } catch (er) { toast('이름 저장 실패: ' + er.message, true); }
+}
+document.addEventListener('mousedown', e => { const g = e.target.closest('.grip'); if (g) { const c = g.closest('section.card'); if (c) c.draggable = true; } });
+document.addEventListener('dragstart', e => { const c = e.target.closest && e.target.closest('#list section.card[data-pn]'); if (!c || !c.draggable) return; DRG.on = true; DRG.name = c.dataset.pn; c.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', DRG.name); } catch (er) {} });
+document.addEventListener('dragover', e => { if (!DRG.on) return; const c = e.target.closest('#list section.card[data-pn]'); document.querySelectorAll('.drop-before,.drop-after').forEach(x => { if (x !== c) x.classList.remove('drop-before', 'drop-after'); }); if (!c || c.dataset.pn === DRG.name) return; e.preventDefault(); const r = c.getBoundingClientRect(), af = e.clientY > r.top + r.height / 2; c.classList.toggle('drop-after', af); c.classList.toggle('drop-before', !af); });
+document.addEventListener('drop', e => { if (!DRG.on) return; const c = e.target.closest('#list section.card[data-pn]'); if (!c || c.dataset.pn === DRG.name) return; e.preventDefault(); const af = c.classList.contains('drop-after'); const from = DRG.name; dragEnd(); orderMove(from, c.dataset.pn, af); });
+document.addEventListener('dragend', () => { if (DRG.on) dragEnd(); });
+document.addEventListener('mouseup', () => { if (!DRG.on) document.querySelectorAll('#list section.card[draggable="true"]').forEach(x => { x.draggable = false; }); });   // 손잡이만 눌렀다 뗀 경우
+function dragEnd() { DRG.on = false; DRG.name = ''; document.querySelectorAll('#list section.card').forEach(x => { x.draggable = false; x.classList.remove('dragging', 'drop-before', 'drop-after'); }); }
+
 const CAT_ORDER = ['등산화', '운동화', '키엘노엘', '겨울재고', '여름재고', '깔창,마스크', '썬코리아,U2R,신흥', '유니스타', '루나마틴', '메타다올', '그린블럭', '다이얼', '다사와', '자유고무', '도도', '앵거스', '품절', '한성무역'];
 
 /* ════════ 화면: 재고 ════════ */
@@ -721,11 +769,13 @@ function renderHome() {
     `<button class="chip ${S.cat === c ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}<b>${c === '전체' ? prods.length : cats[c]}</b></button>`).join('');
   const q = nkey(S.q);
   let rows = prods.filter(p => S.cat === '전체' || (p.cat || '기타') === S.cat).map(p => ({p, s: summarize(p)}));
-  if (q) rows = rows.filter(({p}) => nkey(p.name).includes(q) || (p.colors || []).some(c => nkey(c.color).includes(q)));
+  if (q) rows = rows.filter(({p}) => nkey(p.name).includes(q) || nkey(dname(p)).includes(q) || (p.colors || []).some(c => nkey(c.color).includes(q)));   // 12/8: 보이는 이름으로도 검색
   if (S.status !== 'all') rows = rows.filter(({p}) => (p.colors || []).some(c => (c.sizes || []).some(z => STATUS[S.status].match(cellInfo(p.name, c.color, z).lv))));
   if (S.todayOnly) rows = rows.filter(({p}) => todayOf(p).n > 0);   // 12/8: 오늘 바뀐 것만
   const tb = $('today-btn'); if (tb) tb.textContent = S.todayOnly ? '✖ 전체 보기' : '📋 오늘 바뀐 것만';
-  rows.sort(S.sort === 'name' ? (a, b) => norm(a.p.name).localeCompare(norm(b.p.name), 'ko', {numeric: true})
+  const mo = S.sort === 'mine' ? myOrder() : null;
+  rows.sort(S.sort === 'mine' ? (a, b) => mo.get(nkey(a.p.name)) - mo.get(nkey(b.p.name))
+    : S.sort === 'name' ? (a, b) => norm(a.p.name).localeCompare(norm(b.p.name), 'ko', {numeric: true})
     : S.sort === 'sold' ? (a, b) => b.s.sold - a.s.sold : (a, b) => b.s.issue - a.s.issue || b.s.sold - a.s.sold);
   $('count').textContent = `상품 ${rows.length}개` + (S.period ? ` · 판매 기준 ${S.period}` : '');
   const shown = rows.slice(0, S.limit);
@@ -736,7 +786,7 @@ function renderHome() {
 /* 12/4 사용자: 여러 칸 골라서 한 번에 품절 해제 (재고 숫자는 안 바뀜, 칸마다 기록 남김) */
 const SEL = {on: false, m: {}};
 function soCells(p) { const out = []; for (const c of p.colors || []) for (const z of c.sizes || []) { const k = key(p.name, c.color, z.size), so = S.so[k]; if (so) out.push({k, p: norm(p.name), c: c.color, s: String(z.size), stock: Number(z.stock) || 0, so}); } return out; }
-function shownProds() { const q = nkey(S.q); return S.inv.filter(p => p && !p.hidden && (S.cat === '전체' || (p.cat || '기타') === S.cat) && (!q || nkey(p.name).includes(q) || (p.colors || []).some(c => nkey(c.color).includes(q)))); }
+function shownProds() { const q = nkey(S.q); return S.inv.filter(p => p && !p.hidden && (S.cat === '전체' || (p.cat || '기타') === S.cat) && (!q || nkey(p.name).includes(q) || nkey(dname(p)).includes(q) || (p.colors || []).some(c => nkey(c.color).includes(q)))); }
 function selToggle() { SEL.on = !SEL.on; SEL.m = {}; if (SEL.on && S.status === 'all') S.status = 'out'; renderHome(); }
 function selUi() {
   Object.keys(SEL.m).forEach(k => { if (!S.so[k]) delete SEL.m[k]; });      // 다른 사람이 이미 푼 칸은 빼기
@@ -776,7 +826,8 @@ function cardHtml({p, s}) {
   const b = s.cnt;
   const badges = [b.neg && `<span class="badge neg">마이너스 ${b.neg}</span>`, b.zero && `<span class="badge zero">팔리는데 0 ${b.zero}</span>`,
     (b.low + b.last) && `<span class="badge low">곧 떨어짐 ${b.low + b.last}</span>`, b.out && `<span class="badge out">품절 ${b.out}</span>`].filter(Boolean).join(' ');
-  return `<section class="card"><div class="chead"><span class="pname">${esc(norm(p.name))}</span><span class="cat">${esc(p.cat || '기타')}</span>${badges}
+  const dn = dname(p), grip = S.sort === 'mine' && !SEL.on ? `<span class="grip" title="끌어서 순서 바꾸기">⠿</span>` : '';   // 12/8
+  return `<section class="card" data-pn="${esc(norm(p.name))}"><div class="chead">${grip}<span class="pname">${esc(dn)}</span>${dn !== norm(p.name) ? `<span class="orig">(${esc(norm(p.name))})</span>` : ''}<button class="ren" data-rename="${pi}" title="화면에 보이는 이름 고치기">✏️</button><span class="cat">${esc(p.cat || '기타')}</span>${badges}
     <div class="stats"><span>재고 <b>${fmt(s.total)}</b></span><span>2주 판매 <b>${fmt(s.sold)}</b></span>${(t => (t.out ? `<span>오늘 출고 <b style="color:${t.out < 0 ? '#d32f2f' : '#777'}">${sgn(t.out)}</b></span>` : '') + (t.inn ? `<span>오늘 입고 <b style="color:${t.inn < 0 ? '#d32f2f' : '#1565c0'}">${sgn(t.inn)}</b></span>` : '') + (t.fix ? `<span>수정 <b style="color:${t.fix < 0 ? '#d32f2f' : '#777'}">${sgn(t.fix)}</b></span>` : ''))(todayOf(p))}
     ${SEL.on && soCells(p).length ? `<button class="btn sm" data-selp="${pi}">이 상품 품절 전부 선택</button>` : ''}<button class="btn sm" data-count="${pi}">재고조사</button><button class="btn sm" data-recv="${pi}">입고</button></div></div>
     <div class="mx"><table class="g"><thead><tr><th class="col">색상＼사이즈</th>${sizes.map(z => `<th>${esc(z)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div></section>`;
@@ -2454,6 +2505,7 @@ document.addEventListener('click', e => {
   if (e.target.closest('[data-more]')) { S.limit += 40; renderHome(); return; }
   const cb = e.target.closest('[data-count]'); if (cb) { CNT.name = S.inv[+cb.dataset.count].name; CNT.vals = {}; CNT.pi = +cb.dataset.count; go('count'); return; }
   const rb = e.target.closest('[data-recv]'); if (rb) { ONE.name = S.inv[+rb.dataset.recv].name; ONE.vals = {}; RT = 'one'; setRT(); go('recv'); return; }
+  const rn = e.target.closest('[data-rename]'); if (rn) { renameShow(+rn.dataset.rename); return; }   // 12/8
   const sp = e.target.closest('[data-selp]'); if (sp) { selAdd(soCells(S.inv[+sp.dataset.selp])); return; }
   const td = e.target.closest('td.c[data-cell]');
   if (td && SEL.on) {             // 12/4: 고르기 중에는 창 대신 체크
