@@ -552,7 +552,7 @@ function loadLogs(day) {
 function refresh() {
   if (S.view === 'home') renderHome();
   if (S.view === 'log') renderLog();
-  if (S.view === 'count' && CNT.pi !== null) renderCountGrid(true);
+  if (S.view === 'count' && CNT.pi !== null && !(document.activeElement && document.activeElement.closest && document.activeElement.closest('#count-grid input[data-k]'))) renderCountGrid(true);   // 12/8: 숫자 치는 중엔 다시 안 그림 (커서 튐 방지, 저장할 땐 최신 재고로 계산)
 }
 
 /* ════════ 쓰기 (한 상품씩, 다른 사람 작업을 덮어쓰지 않음) ════════ */
@@ -966,10 +966,17 @@ function gridHtml(p, mode, vals) {   // mode: 'count' (실제 개수) / 'recv' (
       const k = key(p.name, c.color, sz), v = vals[k] ?? '', cur = Number(z.stock) || 0;
       let df = '', chg = false;
       if (v !== '') { const d = mode === 'count' ? +v - cur : +v; chg = d !== 0 || mode === 'count'; df = d === 0 ? '<span class="df">같음</span>' : `<span class="df ${d > 0 ? 'up' : 'dn'}">${d > 0 ? '+' : ''}${d}</span>`; }
-      return `<td class="e ${chg ? 'chg' : ''}"><div class="cur">지금 ${fmt(cur)}</div><input type="number" inputmode="numeric" ${mode === 'recv' ? 'min="0"' : ''} data-k="${esc(k)}" value="${esc(v)}" placeholder="${mode === 'count' ? '' : '+'}"><div class="df">${df}</div></td>`;
+      return `<td class="e ${chg ? 'chg' : ''}" data-cur="${cur}"><div class="cur">지금 ${fmt(cur)}</div><input type="number" inputmode="numeric" ${mode === 'recv' ? 'min="0"' : ''} data-k="${esc(k)}" value="${esc(v)}" placeholder="${mode === 'count' ? '' : '+'}"><div class="df">${df}</div></td>`;
     }).join('') + '</tr>';
   }).join('');
   return `<div class="mx"><table class="g"><thead><tr><th class="col">색상＼사이즈</th>${sizes.map(z => `<th>${esc(z)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+/* 12/8 사용자: 칠 때마다 표 전체를 다시 그리면 숫자칸 커서가 맨 앞으로 가서 80 → 08 이 됨. 그 칸 차이 표시만 바꿈 */
+function gridDf(inp, mode) {
+  const td = inp.closest('td.e'); if (!td) return;
+  const v = inp.value, cur = Number(td.dataset.cur) || 0; let df = '', chg = false;
+  if (v !== '') { const d = mode === 'count' ? +v - cur : +v; chg = d !== 0 || mode === 'count'; df = d === 0 ? '<span class="df">같음</span>' : `<span class="df ${d > 0 ? 'up' : 'dn'}">${d > 0 ? '+' : ''}${d}</span>`; }
+  td.classList.toggle('chg', chg); const box = td.querySelector('div.df'); if (box) box.innerHTML = df;
 }
 function pickerHtml(id, ph) { return `<div class="field picker" style="margin:0;flex:1;width:100%"><input class="inp" style="width:100%" id="${id}-q" placeholder="${ph}" autocomplete="off"><div class="plist hidden" id="${id}-list"></div></div>`; }
 function bindPicker(id, onPick, extraSort) {
@@ -1002,8 +1009,11 @@ function renderCountGrid(keepFocus) {
   $('count-grid').innerHTML = `<div class="card"><div class="chead"><span class="pname">${esc(norm(p.name))}</span><span class="cat">${esc(p.cat || '')}</span>
     <div class="stats"><button class="btn sm" id="cnt-fill">지금 재고로 채우기</button><button class="btn sm" id="cnt-clear">비우기</button></div></div>
     ${gridHtml(p, 'count', CNT.vals)}
-    <div class="sticky-act"><input class="inp" id="cnt-memo" placeholder="메모 (예: 11/20 오전 재고조사)" style="flex:1;min-width:180px"><span class="muted">${n}칸 입력</span><button class="btn pri" id="cnt-save" ${n ? '' : 'disabled'}>차이 확인하고 저장</button></div></div>`;
-  $('count-grid').querySelectorAll('input[data-k]').forEach(inp => inp.oninput = () => { CNT.vals[inp.dataset.k] = inp.value; renderCountGrid(true); });
+    <div class="sticky-act"><input class="inp" id="cnt-memo" placeholder="메모 (예: 11/20 오전 재고조사)" style="flex:1;min-width:180px"><span class="muted" id="cnt-n">${n}칸 입력</span><button class="btn pri" id="cnt-save" ${n ? '' : 'disabled'}>차이 확인하고 저장</button></div></div>`;
+  $('count-grid').querySelectorAll('input[data-k]').forEach(inp => inp.oninput = () => {   // 12/8: 표 전체 다시 안 그림 (커서 유지)
+    CNT.vals[inp.dataset.k] = inp.value; gridDf(inp, 'count');
+    const m = Object.values(CNT.vals).filter(v => v !== '').length; $('cnt-n').textContent = `${m}칸 입력`; $('cnt-save').disabled = !m;
+  });
   $('cnt-fill').onclick = () => { (p.colors || []).forEach(c => (c.sizes || []).forEach(z => { CNT.vals[key(p.name, c.color, z.size)] = String(Number(z.stock) || 0); })); renderCountGrid(); };
   $('cnt-clear').onclick = () => { CNT.vals = {}; renderCountGrid(); };
   $('cnt-save').onclick = countSave;
@@ -1040,8 +1050,11 @@ function drawRecvGrid(keepFocus) {
   const tot = Object.values(ONE.vals).reduce((s, v) => s + (parseInt(v) || 0), 0);
   $('recv-grid').innerHTML = `<div class="card"><div class="chead"><span class="pname">${esc(norm(p.name))}</span><span class="cat">${esc(p.cat || '')}</span><span class="muted" style="margin-left:auto">들어온 개수만 넣으세요</span></div>
     ${gridHtml(p, 'recv', ONE.vals)}
-    <div class="sticky-act"><input class="inp" id="one-memo" placeholder="메모 (예: 11/20 입고)" style="flex:1;min-width:180px"><span class="muted">합계 <b>${fmt(tot)}</b>켤레</span><button class="btn pri" id="one-save" ${tot ? '' : 'disabled'}>입고 저장</button></div></div>`;
-  $('recv-grid').querySelectorAll('input[data-k]').forEach(inp => inp.oninput = () => { ONE.vals[inp.dataset.k] = inp.value; drawRecvGrid(true); });
+    <div class="sticky-act"><input class="inp" id="one-memo" placeholder="메모 (예: 11/20 입고)" style="flex:1;min-width:180px"><span class="muted">합계 <b id="one-tot">${fmt(tot)}</b>켤레</span><button class="btn pri" id="one-save" ${tot ? '' : 'disabled'}>입고 저장</button></div></div>`;
+  $('recv-grid').querySelectorAll('input[data-k]').forEach(inp => inp.oninput = () => {   // 12/8: 표 전체 다시 안 그림 (커서 유지)
+    ONE.vals[inp.dataset.k] = inp.value; gridDf(inp, 'recv');
+    const t = Object.values(ONE.vals).reduce((s, v) => s + (parseInt(v) || 0), 0); $('one-tot').textContent = fmt(t); $('one-save').disabled = !t;
+  });
   $('one-save').onclick = async () => {
     const ch = []; (p.colors || []).forEach(c => (c.sizes || []).forEach(z => { const n = parseInt(ONE.vals[key(p.name, c.color, z.size)]) || 0; if (n > 0) ch.push({product: p.name, color: c.color, size: z.size, mode: 'add', value: n}); }));
     if (!ch.length) return;
