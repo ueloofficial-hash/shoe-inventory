@@ -1527,7 +1527,7 @@ function guessKind(txt) {
 }
 const TXT_ALIAS = {'502': 'F502', '530': 'DB-530', '422': 'TM-422', 'LB5': 'LB-5'};
 // 12/4 사용자: 색상 같은 말 — 칸이 없을 때만, 딱 하나로 정해질 때만 (429 블랙 = 블랙/화이트 칸, 출고 매칭규칙과 같음)
-const COLOR_ALIAS = {'429': {'블랙': '블랙/화이트'}};
+const COLOR_ALIAS = {'429': {'블랙': '블랙/화이트'}, '703': {'화이트': '아이보리'}};   // 12/8 사용자: 703 화이트 = 아이보리
 const COLOR_EN = {'블랙': 'BLACK', '화이트': 'WHITE', '네이비': 'NAVY', '그레이': 'GRAY', '베이지': 'BEIGE', '브라운': 'BROWN', '레드': 'RED', '핑크': 'PINK', '블루': 'BLUE', '그린': 'GREEN', '카키': 'KHAKI', '아이보리': 'IVORY', '실버': 'SILVER', '골드': 'GOLD', '와인': 'WINE', '오렌지': 'ORANGE', '옐로우': 'YELLOW', '퍼플': 'PURPLE', '민트': 'MINT', '차콜': 'CHARCOAL'};
 function colorAlias(p, color) {
   const cols = (p.colors || []).map(x => x.color), one = L => L.length === 1 ? L[0] : null, k = compact(color);
@@ -1549,6 +1549,8 @@ function parseText(txt) {
   Object.values(NM.name).forEach(e => { const pi = e.p === '제외' ? -1 : findProd(e.p); if (pi >= 0 && compact(e.n)) names.push({p: S.inv[pi], ks: [compact(e.n)], c: e.c || ''}); });
   // 12/4 사용자: 줄임 이름 (출고 매칭규칙과 같음) — 그 이름의 상품이 따로 없을 때만
   Object.entries(TXT_ALIAS).forEach(([a, t]) => { const pi = findProd(t); if (pi >= 0 && findProd(a) < 0) names.push({p: S.inv[pi], ks: [compact(a)]}); });
+  // 12/8 사용자: 화면에서 바꾼 보이는 이름(예: DB531 → 531)으로도 읽음 — 그 이름의 상품이 따로 없을 때만
+  { const vn = (S.cfg && S.cfg['보이는이름']) || {}; S.inv.forEach(p => { const r = p && vn[nmKey(p.name)]; if (r && r.l && findProd(r.l) < 0 && compact(r.l)) names.push({p, ks: [compact(r.l)]}); }); }
   let cur = null, curColor = '';
   const groups = []; let grp = null;          // "썬코리아 13개" 같은 업체 줄 → 합계 확인
   // 12/4: 영문자 바로 뒤 글자(SL-16 의 L-16)는 사이즈로 안 봄
@@ -1766,6 +1768,9 @@ function classify(rows) {
       let c = (p.colors || []).find(x => norm(x.color) === norm(r.color));
       if (!c && r.color) { const ca = colorAlias(p, r.color); if (ca) { r.color0 = r.color; r.color = ca; c = p.colors.find(x => x.color === ca); } }   // 12/4
       if (!r.color) { r.st = 'err'; r.msg = '색상을 못 읽음'; return r; }
+      // 12/8 사용자: '531 블랙 270' 처럼 색상이 블랙(여)/블랙(남)으로 나뉜 상품 → 그 사이즈 칸이 있는 쪽 하나로 (딱 하나일 때만)
+      { const bc = s => compact(s).replace(/\(.*?\)|[남여]/g, ''), want = bc(c ? c.color : r.color), hasZ = x => (x.sizes || []).some(z => norm(z.size) === norm(r.size));
+        if (want && !(c && hasZ(c))) { const sib = (p.colors || []).filter(x => bc(x.color) === want && hasZ(x)); if (sib.length === 1) { if (!r.color0) r.color0 = r.color; r.color = sib[0].color; c = sib[0]; } } }
       if (!c) { r.st = 'newc'; r.msg = `새 색상 (지금: ${(p.colors || []).map(x => x.color).join(', ')})`; }
       else { const z = (c.sizes || []).find(x => norm(x.size) === norm(r.size)); if (!z) { r.st = 'news'; r.msg = '새 사이즈 칸'; } else r.cur = Number(z.stock) || 0; if (r.size0 && r.st === 'ok') r.msg = `${r.size0} 주문 → ${r.size} 칸에서`; }
     }
