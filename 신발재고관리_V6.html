@@ -2015,9 +2015,28 @@ function gridToRows(aoa, sn, doc) {
   }
   return true;
 }
+// 12/9 사용자: 출고 탭 글·사진 칸에 송장 양식 엑셀(첫 줄에 '품목명')을 넣으면 📎 주문 엑셀로 넘겨서 출고 계산 규칙으로 읽음
+async function oxIsOrderXls(f) {
+  if (!window.XLSX || !/\.xlsx?$/i.test(f.name)) return false;
+  try {
+    const wb = XLSX.read(await f.arrayBuffer(), {type: 'array', sheetRows: 2});
+    const h = (XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: 1, raw: false, defval: ''})[0] || []).map(x => String(x).trim());
+    return h.includes('품목명');
+  } catch (e) { return false; }
+}
 async function readGo() {
   const txt = $('rd-text').value.trim();
   if (!txt && !RD.imgs.length) { toast('글을 붙여넣거나 사진을 올려 주세요', true); return; }
+  if (RDK === '출고') {
+    const mv = []; for (const f of RD.imgs) if (await oxIsOrderXls(f)) mv.push(f);
+    if (mv.length) {
+      RD.imgs = RD.imgs.filter(f => !mv.includes(f)); drawThumbs();
+      toast(`송장 양식 엑셀 ${mv.length}개는 아래 📎 주문 엑셀로 계산해요`);
+      if ($('out-extra')) $('out-extra').scrollIntoView({behavior: 'smooth', block: 'center'});
+      await outExtraFiles(mv);
+      if (!txt && !RD.imgs.length) return;
+    }
+  }
   $('rd-go').disabled = true; $('rd-go').textContent = '읽는 중…';
   const docs = [];
   try {
@@ -2056,7 +2075,7 @@ function drawDocs() {
   all.innerHTML = RD.docs.length < 2 ? '' : `<div class="card pad"><div class="row"><b>서류 ${RD.docs.length}개</b>
     <span class="pill good">문제없음 ${ready.length}</span><span class="pill bad">경고 ${RD.docs.filter(d => d.warns.length).length}</span>
     <span class="muted">경고 있는 서류는 하나씩 확인하고 저장하세요.</span><span style="margin-left:auto"></span>
-    <button class="btn pri" id="rd-saveall" ${ready.length ? '' : 'disabled'}>문제없는 ${ready.length}개 한 번에 저장</button></div></div>`;
+    <button class="btn" data-rddel="all" title="재고는 안 바뀌어요">전부 지우기</button> <button class="btn pri" id="rd-saveall" ${ready.length ? '' : 'disabled'}>문제없는 ${ready.length}개 한 번에 저장</button></div></div>`;
   const sa = $('rd-saveall'); if (sa) sa.onclick = saveAllDocs;
   const cats = [...new Set(S.inv.map(p => p.cat).filter(Boolean))];
   const label = {ok: '<span class="pill good">있는 칸</span>', news: '<span class="pill blue">새 사이즈</span>', newc: '<span class="pill blue">새 색상</span>', newp: '<span class="pill warn">새 상품?</span>', err: '<span class="pill bad">오류</span>', dup: '<span class="pill">합침</span>'};
@@ -2085,7 +2104,7 @@ function drawDocs() {
         return `<tr${r.qty !== r.qty0 ? ' style="background:var(--warn-bg,#fff7e0)"' : ''}><td><b>${esc(r.name)}</b>${first ? ` <button class="btn sm" data-rdzero="${di}|${esc(g)}" title="이 상품·색상 전부 0">안 옴</button>` : ''}</td><td>${esc(r.color)}</td><td>${esc(r.size)}</td><td class="num">${fmt(r.qty0)}</td>
         <td class="num">${off ? '' : `<input class="inp" type="number" min="0" step="1" inputmode="numeric" data-rdq="${di}|${ri}" value="${r.qty}" style="width:72px;text-align:right">`}</td><td class="num">${r.cur === null ? '' : fmt(r.cur)}</td><td>${label[r.st]} <span class="muted">${esc(r.msg)}</span></td></tr>`; }).join('') || '<tr><td colspan="7" class="muted">읽은 칸이 없어요</td></tr>'}
       </table></div>
-      <div class="sticky-act"><span class="muted">${d.warns.length ? '<b style="color:var(--bad)">경고를 확인하고 저장하세요</b>' : '확인하고 저장하세요'}</span><span style="margin-left:auto"></span><button class="btn pri" data-rdsave="${di}" ${use.length ? '' : 'disabled'}>저장</button></div></div>`;
+      <div class="sticky-act"><span class="muted">${d.warns.length ? '<b style="color:var(--bad)">경고를 확인하고 저장하세요</b>' : '확인하고 저장하세요'}</span><span style="margin-left:auto"></span><button class="btn" data-rddel="${di}" title="재고는 안 바뀌어요">안 넣고 지우기</button> <button class="btn pri" data-rdsave="${di}" ${use.length ? '' : 'disabled'}>저장</button></div></div>`;
   }).join('');
 }
 function rdStat(d) {   // 12/2: 칸·합계 (서류와 다르면 같이 보여 줌)
@@ -2109,6 +2128,12 @@ document.addEventListener('input', e => {
   const tr = q.closest('tr'); if (tr) tr.style.background = d.rows[ri].qty !== d.rows[ri].qty0 ? 'var(--warn-bg,#fff7e0)' : '';
   const st = document.querySelector(`[data-rdstat="${di}"]`); if (st) st.innerHTML = rdStat(d);
   const sv = document.querySelector(`[data-rdsave="${di}"]`); if (sv) sv.disabled = !d.rows.some(r => r.st !== 'err' && r.st !== 'dup' && r.qty > 0);
+});
+document.addEventListener('click', e => {   // 12/9 사용자: 저장 전에 읽은 결과 지우기 (재고·기록은 안 바뀜)
+  const b = e.target.closest('[data-rddel]'); if (!b) return;
+  if (b.dataset.rddel === 'all') { const n = RD.docs.length; RD.docs = []; drawDocs(); toast(`읽은 서류 ${n}개를 지웠어요 (재고는 그대로)`); return; }
+  const di = +b.dataset.rddel; if (!RD.docs[di]) return;
+  const t = RD.docs[di].title; RD.docs.splice(di, 1); drawDocs(); toast(`"${t}" 지웠어요 (재고는 그대로)`);
 });
 document.addEventListener('click', e => {   // 12/4: 새 칸도 서류 수량대로
   const b = e.target.closest('[data-rdnew]'); if (!b) return;
@@ -2248,9 +2273,12 @@ async function outExtraUi() {
   const R = window.showDirectoryPicker ? await ocPerm('root', false) : null;
   const names = R ? (await ocList(await ocSub(R, OX_DIR))).filter(([n, x]) => x.kind === 'file' && n.startsWith(day + ' ')).map(([n]) => n).sort() : [];
   let fb = []; try { fb = await oxList(day); } catch (e) {}
-  el.innerHTML = `<div style="margin:3px 0">📎 다른 사이트 주문 엑셀: <label class="btn" style="padding:2px 10px;font-size:12px">엑셀 넣기<input type="file" accept=".xlsx" multiple hidden onchange="outExtraAdd(this)"></label>
-    <span class="muted">또는 엑셀 파일을 이 칸에 끌어다 놓기 · 등록전 엑셀(품목명·수량 칸)을 넣으면 [출고 계산하기] 때 같이 빼요 (어느 PC에서 넣어도 돼요)</span></div>`
-    + fb.map(x => `<div style="margin:2px 0 2px 18px">· ${esc(x.name)} <span class="muted">(${fmt(x.n || 0)}줄 · ${esc((x.by || '').split('@')[0])} ${x.at ? hhmm(x.at) : ''})</span> <button class="btn" style="padding:0 8px;font-size:12px" data-oxfb="${esc(x.id)}" data-oxname="${esc(x.name)}">✕</button></div>`).join('')
+  const stx = x => x.st === '반영' ? `<span class="pill good">반영됨 ${fmt((x.cells || []).length)}칸 ${fmt((x.cells || []).reduce((s, c) => s + (+c[3] || 0), 0))}켤레</span>`
+    : x.st ? `<span class="pill bad">⚠ ${esc(x.st)} — 사장님 확인</span>` : '<span class="pill">출고 계산 때 같이 뺌</span>';
+  el.innerHTML = `<div style="margin:3px 0">📎 다른 사이트 주문 엑셀: <label class="btn" style="padding:2px 10px;font-size:12px">엑셀 넣기<input type="file" accept=".xlsx,.xls" multiple hidden onchange="outExtraAdd(this)"></label>
+    <span class="muted">또는 엑셀 파일을 이 칸에 끌어다 놓기 · 등록전 엑셀(품목명·수량 칸)을 넣으면 바로 계산해서 보여 주고, [반영하기]를 누르면 그 자리에서 빠져요 (어느 PC·어느 계정이든)</span></div>
+    <div id="ox-prog" class="muted" style="margin-left:18px"></div>`
+    + fb.map(x => `<div style="margin:2px 0 2px 18px">· ${esc(x.name)} ${stx(x)} <span class="muted">(${fmt(x.n || 0)}줄 · ${esc((x.by || '').split('@')[0])} ${x.at ? hhmm(x.at) : ''})</span> <button class="btn" style="padding:0 8px;font-size:12px" data-oxfb="${esc(x.id)}" data-oxname="${esc(x.name)}">✕</button></div>`).join('')
     + names.map(n => `<div style="margin:2px 0 2px 18px">· ${esc(n.slice(9))} <span class="muted">(이 PC 폴더)</span> <button class="btn" style="padding:0 8px;font-size:12px" data-oxdel="${esc(n)}">✕</button></div>`).join('');
 }
 async function outExtraAdd(inp) { const fs = [...inp.files]; inp.value = ''; return outExtraFiles(fs); }
@@ -2269,30 +2297,101 @@ async function outExtraFiles(fs) {
   const old = await oxList(day), have = new Map(old.map(x => [x.hash, x]));
   const ok = [], bad = [];
   for (const f of fs) {
-    if (!/\.xlsx$/i.test(f.name)) { bad.push(`${f.name}: xlsx 파일만 넣을 수 있어요`); continue; }
-    const base = f.name.replace(/^\d{2}\.\d{2}\.\d{2}\s+/, '');
+    if (!/\.xlsx?$/i.test(f.name)) { bad.push(`${f.name}: 엑셀(xlsx·xls) 파일만 넣을 수 있어요`); continue; }
+    const isXls = /\.xls$/i.test(f.name);   // 12/9 사용자: .xls 도 받음 → 계산용으로 xlsx 로 바꿈
+    const base = f.name.replace(/^\d{2}\.\d{2}\.\d{2}\s+/, '').replace(/\.xls$/i, '.xlsx');
     if (OX_AUTO.test(f.name)) { bad.push(`${f.name}: 출고 계산이 원래 자동으로 읽는 파일이에요. 또 넣으면 두 번 빠져서 막았어요`); continue; }
     if (f.size > 5 * 1024 * 1024) { bad.push(`${f.name}: 5MB가 넘어요`); continue; }
-    let n = 0, buf;
+    let n = 0, buf, hash;
     try {
       buf = await f.arrayBuffer();
+      hash = await oxHash(buf);                // 같은 파일 막기는 원래 파일 내용으로
       const wb = XLSX.read(buf, {type: 'array'});
       const aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: 1, raw: false, defval: ''});
       const h = (aoa[0] || []).map(x => String(x).trim()), ip = ['품목명', '상품명', '품명'].map(x => h.indexOf(x)).find(i => i >= 0);
       if (ip === undefined) { bad.push(`${f.name}: 첫 줄에 "품목명" 칸이 없어요 (등록전 엑셀인지 확인)`); continue; }
       n = aoa.slice(1).filter(r => String(r[ip] || '').trim()).length;
+      if (isXls) { const one = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(one, wb.Sheets[wb.SheetNames[0]], 'Sheet1'); buf = XLSX.write(one, {type: 'array', bookType: 'xlsx'}); }
     } catch (e) { bad.push(`${f.name}: 엑셀을 못 읽었어요 (누가 엑셀로 열어 두었으면 닫거나, 바탕화면에 복사해서 넣어 주세요)`); continue; }
-    const hash = await oxHash(buf);
     const dup = have.get(hash) || old.find(x => x.name === base);
     if (dup) { bad.push(`${f.name}: 이 날짜에 이미 넣은 파일이에요 (${dup.name} · ${(dup.by || '').split('@')[0]} ${dup.at ? hhmm(dup.at) : ''})`); continue; }
-    const id = uid(), rec = {name: base, n, size: f.size, hash, by: S.user.email || '', at: Date.now(), b64: oxB64(buf)};
-    await db.ref(`${OX_FB}/${oxDk(day)}/${id}`).set(rec);
+    // 12/9 사용자: 넣은 사람 PC에서 바로 계산 → 미리보기 → [반영하기] 누르면 그 자리에서 빠짐 (사장님 PC 안 거침)
+    if (OUT.busy) { bad.push(`${f.name}: 지금 출고 계산 중이에요. 끝난 뒤 다시 넣어 주세요`); continue; }
+    let r;
+    OUT.busy = true;
+    try { r = await oxCalc(day, buf, base, t => { if ($('ox-prog')) $('ox-prog').textContent = `⏳ ${base}: ${t}`; }); }
+    catch (e) { r = {ok: false, err: e && e.message || String(e)}; }
+    finally { OUT.busy = false; if ($('ox-prog')) $('ox-prog').textContent = ''; }
+    if (!r.ok) { bad.push(`${f.name}: ${r.err}`); continue; }
+    const cells = (r.cells || []).filter(c => +c[3] > 0), tot = cells.reduce((s, c) => s + (+c[3]), 0);
+    const warnH = (r.warns || []).map(w => `<div class="warnbox">⚠ ${esc(String(w[3] || '').slice(-70))} · ${esc(w[4])}개 — ${esc(w[5])}</div>`).join('');
+    const rowsH = cells.map(([p, c, s, q]) => { const now = stockOf(p, c, s), aft = (now === null ? 0 : now) - q;
+      return `<tr${aft < 0 ? ' style="background:#d9f7be;color:#1f3d0c"' : ''}><td><b>${esc(p)}</b></td><td>${esc(c)}</td><td>${esc(s)}</td><td class="num">${fmt(q)}</td><td class="num">${now === null ? '<span class="pill warn">칸 없음</span>' : fmt(now)}</td><td class="num">${fmt(aft)}</td></tr>`; }).join('');
+    const stop = r.noResult > 0 ? `주문 줄 ${r.noResult}개가 결과가 없어요 (누락 위험) → 반영 못 해요. 사장님께 알려 주세요.` : (!cells.length ? '뺄 칸이 없어요.' : '');
+    const html = `<p>${esc(base)} · 주문 ${fmt(r.lines || n)}줄 → <b>${fmt(cells.length)}칸 ${fmt(tot)}켤레</b> 빼요.${+r.excluded ? ` (외부 주문 제외 ${fmt(r.excluded)}개)` : ''}</p>
+      ${stop ? `<div class="warnbox">⛔ ${esc(stop)}</div>` : ''}${warnH ? `<p class="muted" style="margin:6px 0">아래 ${(r.warns || []).length}줄은 <b>안 빼요</b>:</p>${warnH}` : ''}
+      ${rowsH ? `<div class="tbox" style="max-height:300px"><table class="t"><tr><th>상품</th><th>색상</th><th>사이즈</th><th style="text-align:right">뺄 개수</th><th style="text-align:right">지금</th><th style="text-align:right">뺀 뒤</th></tr>${rowsH}</table></div><p class="muted">연두색 줄 = 뺀 뒤 마이너스 (재고조사 대상)</p>` : ''}`;
+    if (stop) { await confirmBox(`${base} — 반영 못 해요`, html, '확인'); bad.push(`${f.name}: ${stop}`); continue; }
+    if (!await confirmBox(`${base} 출고 반영`, html, '반영하기')) { bad.push(`${f.name}: 반영 안 함 (취소)`); continue; }
+    const id = uid(), ref = db.ref(`${OX_FB}/${oxDk(day)}/${id}`);
+    const rec = {name: base, n, size: f.size, hash, h2: await oxHash(buf), by: S.user.email || '', at: Date.now(), b64: oxB64(buf), st: '반영중', cells};   // h2 = 계산에 쓴 내용 (xls 면 바꾼 xlsx)
+    await ref.set(rec);   // 먼저 '반영중' 표시 (중간에 끊기면 남아서 알 수 있게)
+    const w = await writeChanges(cells.map(([p, c, s, q]) => ({product: p, color: c, size: s, mode: 'add', value: -(+q)})), '출고', `추가엑셀: ${base}`, {allowNew: true});
+    if (!w || !w.done.length) { await ref.set(null); bad.push(`${f.name}: 재고에 못 썼어요${w && w.fails.length ? ' (' + w.fails.map(x => x.join(' ')).join(', ') + ')' : ''}`); continue; }
+    const done = w.done.map(x => [x.product, x.color, x.size, x.before - x.after]);
+    await ref.update({st: '반영', cells: done, fails: w.fails.map(x => x.join(' ')), doneAt: Date.now()});
     have.set(hash, rec); old.push(Object.assign({id}, rec));
-    ok.push(`${base} (${n}줄)`);
+    ok.push(`${base} ${done.length}칸 ${fmt(done.reduce((s, x) => s + x[3], 0))}켤레`);
+    if (w.fails.length) bad.push(`${f.name}: 못 뺀 상품 ${w.fails.length}개 (${w.fails.map(x => x.join(' ')).join(', ')})`);
   }
-  if (bad.length) await confirmBox(`⚠ 안 넣은 파일 ${bad.length}개`, `<p>${bad.map(esc).join('<br>')}</p>`, '확인');
-  if (ok.length) { toast(`넣었어요: ${ok.join(', ')} → [출고 계산하기] 때 같이 빼요`); OUT.r = null; $('out-prev').innerHTML = ''; }
+  if (bad.length) await confirmBox(`⚠ 확인할 것 ${bad.length}개`, `<p>${bad.map(esc).join('<br>')}</p>`, '확인');
+  if (ok.length) toast(`반영 끝: ${ok.join(', ')}`);
   outExtraUi();
+}
+// 12/9 사용자: 계산 도구(매칭.py·매칭규칙.json 등)를 V6에 올려 두고 어느 PC에서나 같은 규칙으로 계산
+const OX_TOOLS = ROOT + '계산도구';
+const oxIsTool = n => /\.py$/.test(n) || n === '매칭규칙.json';
+async function oxToolsUpload(files) {      // files = [{n, b(Uint8Array)}] → 바뀌었을 때만 올림
+  const L = []; for (const f of files) L.push({n: f.n, h: await oxHash(f.b), b: f.b});
+  L.sort((a, b) => (a.n < b.n ? -1 : 1));
+  const sig = await oxHash(new TextEncoder().encode(L.map(x => x.n + ':' + x.h).join('|')));
+  if ((await db.ref(OX_TOOLS + '/sig').once('value')).val() === sig) return false;
+  await db.ref(OX_TOOLS).set({sig, at: Date.now(), by: (S.user && S.user.email) || '', files: L.map(x => ({n: x.n, h: x.h, b64: oxB64(x.b)}))});
+  return true;
+}
+async function oxToolsSync(R) {             // 1.배송 폴더가 있는 PC: 폴더의 도구 → V6
+  const files = [];
+  for (const [n, x] of await ocList(await ocSub(R, '★재고연동'))) if (x.kind === 'file' && oxIsTool(n)) files.push({n, b: new Uint8Array(await (await x.getFile()).arrayBuffer())});
+  if (files.some(f => f.n === '출고차감.py') && files.some(f => f.n === '매칭규칙.json')) return oxToolsUpload(files);
+  return false;
+}
+async function oxToolsPut(py) {             // 계산 폴더(크롬 안)에 도구 넣기: 이 PC 폴더 → 없으면 V6
+  const dir = `${OC.W}/★재고연동`; py.FS.mkdirTree(dir);
+  const R = window.showDirectoryPicker ? await ocPerm('root', false) : null;
+  if (R && !(await ocCheck('root', R))) {
+    for (const [n, x] of await ocList(await ocSub(R, '★재고연동'))) if (x.kind === 'file' && oxIsTool(n)) py.FS.writeFile(`${dir}/${n}`, new Uint8Array(await (await x.getFile()).arrayBuffer()));
+    try { await oxToolsSync(R); } catch (e) {}
+    return '이 PC';
+  }
+  const v = (await db.ref(OX_TOOLS).once('value')).val();
+  if (!v || !v.files) throw new Error('계산 도구가 아직 V6에 없어요 → 1.배송 폴더가 있는 PC에서 [출고 계산하기]를 한 번 눌러 주세요');
+  for (const f of v.files) { const b = oxBytes(f.b64 || ''); if (await oxHash(b) !== f.h) throw new Error(`계산 도구 ${f.n} 이(가) 깨졌어요 → 1.배송 폴더가 있는 PC에서 [출고 계산하기]를 다시 눌러 주세요`); py.FS.writeFile(`${dir}/${f.n}`, b); }
+  return 'V6';
+}
+async function oxCalc(date, buf, name, say) {   // 이 엑셀 하나만 출고차감.py 와 같은 규칙으로 계산 (미송·다른 주문 파일은 안 봄)
+  const py = await ocPyLoad(say);
+  py.runPython("import shutil; shutil.rmtree('/w', ignore_errors=True)");
+  say && say('계산 도구 준비 중…');
+  await oxToolsPut(py);
+  py.FS.writeFile(`${OC.W}/★재고연동/재고데이터_백업_V6.json`, '{"products": []}');
+  py.FS.mkdirTree('/w/x'); const path = `/w/x/${date} ${name}`; py.FS.writeFile(path, new Uint8Array(buf));
+  say && say('재고 시트 읽는 중… (10~20초)');
+  const urls = JSON.parse(py.globals.get('oc_urls')());
+  const got = await Promise.all(urls.map(async u => { const r = await fetch(u, {cache: 'no-store'}); if (!r.ok) throw new Error(`재고 시트를 못 읽었어요 (${r.status})`); return [u, new Uint8Array(await r.arrayBuffer())]; }));
+  const put = py.globals.get('oc_sheet'); got.forEach(([u, b]) => put(u, b)); put.destroy();
+  say && say('계산 중…');
+  const base = JSON.parse(JSON.stringify(S.inv || [])).filter(Boolean);
+  return JSON.parse(py.globals.get('oc_extra')(date, JSON.stringify({products: base}), path, ('추가엑셀:' + name.replace(/\.xlsx$/i, '')).slice(0, 39)));
 }
 // 출고 계산 때: V6에 올라온 그날 엑셀을 계산 폴더(크롬 안)에 넣고, 자동으로 읽는 파일과 내용이 같으면 멈춤 (두 번 빠짐 방지)
 async function oxInject(py, date, autoPaths) {
@@ -2305,9 +2404,11 @@ async function oxInject(py, date, autoPaths) {
   for (const n of seen) { const b = py.FS.readFile(`${dir}/${n}`); const h = await oxHash(b); if (autoH.has(h)) throw new Error(`넣은 엑셀 "${n.slice(9)}" 이(가) 자동으로 읽는 "${autoH.get(h)}" 과 똑같아요 → 두 번 빠지니 ✕로 빼고 다시 계산해 주세요`); extraH.set(h, n); }
   for (const x of list) {
     const b = oxBytes(x.b64 || ''), h = await oxHash(b);
-    if (h !== x.hash) throw new Error(`V6에 올린 엑셀 "${x.name}" 이(가) 깨졌어요 → ✕로 빼고 다시 넣어 주세요`);
+    if (h !== (x.h2 || x.hash)) throw new Error(`V6에 올린 엑셀 "${x.name}" 이(가) 깨졌어요 → ✕로 빼고 다시 넣어 주세요`);
     if (autoH.has(h)) throw new Error(`넣은 엑셀 "${x.name}" 이(가) 자동으로 읽는 "${autoH.get(h)}" 과 똑같아요 → 두 번 빠지니 ✕로 빼고 다시 계산해 주세요`);
     if (extraH.has(h)) throw new Error(`넣은 엑셀 "${x.name}" 이(가) 이 PC 폴더에 넣은 "${extraH.get(h).slice(9)}" 과 똑같아요 → 하나를 ✕로 빼 주세요`);
+    if (x.st === '반영중' || x.st === '되돌리는중') throw new Error(`넣은 엑셀 "${x.name}" 이(가) ${x.st} 상태로 멈춰 있어요 (중간에 끊김) → 사장님 확인 후 다시 계산해 주세요`);
+    if (x.st) { extraH.set(h, `${date} ${x.name}`); continue; }   // 12/9: 넣은 사람이 이미 따로 반영함 → 출고 계산에는 안 넣음 (두 번 빠짐 방지)
     let fn = `${date} ${x.name}`; if (seen.has(fn)) fn = `${date} ${x.name.replace(/\.xlsx$/i, '')} (V6 ${x.id.slice(-4)}).xlsx`;
     py.FS.mkdirTree(dir); py.FS.writeFile(`${dir}/${fn}`, b); seen.add(fn); extraH.set(h, fn); names.push(fn);
   }
@@ -2325,8 +2426,21 @@ document.addEventListener('click', async e => {
 document.addEventListener('click', async e => {   // 12/9: V6에 올린 엑셀 빼기
   const b = e.target.closest('[data-oxfb]'); if (!b) return;
   const id = b.dataset.oxfb, nm = b.dataset.oxname, day = ymd2($('out-date').value || today());
+  const ref = db.ref(`${OX_FB}/${oxDk(day)}/${id}`), x = (await ref.once('value')).val();
+  if (!x) { outExtraUi(); return; }
+  if (x.st && x.st !== '반영') { await confirmBox('⚠ 멈춘 엑셀', `<p><b>${esc(nm)}</b> 이(가) '${esc(x.st)}' 상태로 멈춰 있어요 (중간에 끊김). 재고가 어디까지 바뀌었는지 사장님이 기록을 확인해야 해요.</p>`, '확인'); return; }
+  if (x.st === '반영') {   // 12/9: 이 엑셀로 뺀 칸·개수 그대로 다시 더함
+    const cells = (x.cells || []).filter(c => +c[3]), tot = cells.reduce((s, c) => s + (+c[3]), 0);
+    if (!await confirmBox('넣은 엑셀 빼기 (되돌리기)', `<p><b>${esc(nm)}</b> 로 뺀 <b>${fmt(cells.length)}칸 ${fmt(tot)}켤레</b>를 재고에 다시 더하고, 목록에서 빼요.</p>`, '되돌리기', true)) return;
+    const t = await ref.child('st').transaction(cur => (cur === null ? null : cur === '반영' ? '되돌리는중' : undefined));
+    if (!t.committed || t.snapshot.val() !== '되돌리는중') { toast('다른 사람이 이미 처리하고 있어요', true); outExtraUi(); return; }
+    const w = cells.length ? await writeChanges(cells.map(([p, c, s, q]) => ({product: p, color: c, size: s, mode: 'add', value: +q})), '수정', `추가엑셀 되돌림: ${nm}`, {allowNew: true}) : {done: [], fails: []};
+    if (w && !w.fails.length) { await ref.set(null); toast(`되돌림: ${w.done.length}칸 ${fmt(tot)}켤레`); }
+    else { await ref.update({st: '되돌리다 멈춤', backFails: w ? w.fails.map(f => f.join(' ')) : ['저장 실패']}); toast('일부를 못 되돌렸어요. 사장님 확인 필요', true); }
+    outExtraUi(); return;
+  }
   if (!await confirmBox('넣은 엑셀 빼기', `<p><b>${esc(nm)}</b> 를 빼요. 이미 [반영하기] 했다면 다시 계산·반영할 때 그만큼 되돌려요.</p>`, '빼기', true)) return;
-  try { await db.ref(`${OX_FB}/${oxDk(day)}/${id}`).set(null); toast('뺐어요 → [출고 계산하기]를 다시 눌러 주세요'); OUT.r = null; $('out-prev').innerHTML = ''; }
+  try { await ref.set(null); toast('뺐어요 → [출고 계산하기]를 다시 눌러 주세요'); OUT.r = null; $('out-prev').innerHTML = ''; }
   catch (er) { toast('못 뺐어요: ' + er.message, true); }
   outExtraUi();
 });
@@ -2516,6 +2630,7 @@ async function ocPut(py, dst, fh, empty) {
 async function ocLoad(py, dirs, date) {     // 그날 계산에 쓰는 파일만 크롬 안으로 (출고차감.py 가 읽는 것과 같은 목록)
   const W = OC.W, R = dirs.root;
   const rbad = await ocCheck('root', R); if (rbad) throw new Error(rbad);
+  try { await oxToolsSync(R); } catch (e) {}   // 12/9: 다른 PC가 같은 규칙으로 계산하도록 도구를 V6에 (바뀌었을 때만)
   OC.auto = [];
   py.runPython("import shutil; shutil.rmtree('/w', ignore_errors=True)");
   py.FS.mkdirTree(W + '/★재고연동/테스트/출고차감/미송스냅샷'); py.FS.mkdirTree(OC.GM); py.FS.mkdirTree(W + '/★전체/logs_send');
@@ -2704,6 +2819,49 @@ def oc_calc(date, body, run):
             "excluded": summ.get("제외 수량 (스타포스 등)", 0), "cancelled": summ.get("취소 수량 (미송 파일 [취소], 차감 안 함)", 0),
             "pending": summ.get("미송 수량 (다음 영업일에 나감, 오늘 안 뺌)", 0), "lines": len(rows), "log": log[-1500:],
             "base": "V6 지금 재고" if (ran and os.environ.get("V6_BASE_FILE")) else "저장된 사본", "_changed": changed}, ensure_ascii=False, default=str)
+def oc_extra(date, body, path, tag):   # 12/9 사용자: 추가 엑셀 하나만 출고차감.py 규칙 그대로 계산 (어느 PC에서나). 미송·다른 주문 파일은 안 봄
+    import shutil, openpyxl, warnings
+    warnings.filterwarnings("ignore")
+    xo = Path('/w/x/out'); shutil.rmtree(xo, ignore_errors=True); xo.mkdir(parents=True)
+    bf = xo / f"V6기준재고_{date}.json"; bf.write_text(body, encoding="utf-8")
+    os.environ["V6_BASE_FILE"] = str(bf)
+    _fresh()
+    buf = io.StringIO()
+    out = []
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            import 출고차감 as C
+            rows = list(openpyxl.load_workbook(path, read_only=True, data_only=True).worksheets[0].iter_rows(values_only=True))
+            h = [str(x or "").strip() for x in rows[0]] if rows else []
+            i_p = next((h.index(x) for x in ("품목명", "상품명", "품명") if x in h), None)
+            i_q = next((h.index(x) for x in ("내품수량", "수량") if x in h), None)
+            if i_p is not None:
+                for n, r in enumerate(rows[1:], start=2):
+                    if r and i_p < len(r) and r[i_p]:
+                        q = str(r[i_q] or "").strip() if (i_q is not None and i_q < len(r)) else ""
+                        out.append({"row": f"추가1_{n}", "ch": tag, "order": "", "inv": "", "rcv": "",
+                                    "name": str(r[i_p]).strip(), "qty": int(q) if q.isdigit() else None})
+            gm = {"file": "-", "status": "안 읽음 (추가 엑셀만)", "rows": 0, "summ": 0, "extra": len(out)}
+            C.read_orders = lambda d: (Path(path), out, 0, gm)
+            C.misong_rows = lambda a, b: []
+            C.sent_today = lambda d: False
+            C.JEONCHE_FOLDER = Path('/w/x/none')
+            C.GMARKET_FOLDER = Path('/w/x/none')
+            C.OUT_DIR = xo
+            sys.argv = ["출고차감.py", date]
+            C.main()
+    except BaseException:
+        return json.dumps({"ok": False, "err": "추가 엑셀 계산 오류", "log": buf.getvalue()[-3000:] + traceback.format_exc()[-2000:]}, ensure_ascii=False)
+    finally:
+        os.environ.pop("V6_BASE_FILE", None)
+    rec = json.loads((xo / f"차감기록_{date}_1차.json").read_text(encoding="utf-8"))
+    wb = openpyxl.load_workbook(xo / f"출고차감_{date}.xlsx", read_only=True)
+    summ = {str(r[0]): r[1] for r in wb["요약"].iter_rows(values_only=True) if r and r[0]}
+    warns = [[str(v or "") for v in r] for r in list(wb["⚠ 경고"].iter_rows(values_only=True))[1:] if r and r[0] is not None]
+    cells = [k.split("|") + [v] for k, v in rec.items() if v]
+    return json.dumps({"ok": True, "cells": cells, "total": sum(c[3] for c in cells), "warns": warns, "lines": len(out),
+            "noResult": summ.get("★ 결과가 하나도 없는 주문 줄 (0이어야 누락 없음)", 0), "excluded": summ.get("제외 수량 (스타포스 등)", 0),
+            "log": buf.getvalue()[-1500:]}, ensure_ascii=False, default=str)
 `;
 
 /* ════════ 메뉴 / 이벤트 ════════ */
