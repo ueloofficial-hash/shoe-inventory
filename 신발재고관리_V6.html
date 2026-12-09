@@ -2242,13 +2242,18 @@ function stockOf(p, c, s) {
 async function outApplied(day) {
   const v = (await db.ref(`${OUTP}/${day}`).once('value')).val() || {};
   const m = {}; (v.cells || []).forEach(([p, c, s, q]) => { if (+q) m[key(p, c, s)] = {p: norm(p), c: norm(c), s: norm(s), q: +q}; });
-  return {v, m};
+  const f = {}; Object.entries(v['안나감'] || {}).forEach(([id, x]) => { if (x && +x.q > 0) f[key(x.p, x.c, x.s)] = {id, p: norm(x.p), c: norm(x.c), s: norm(x.s), q: +x.q}; });   // 12/9 사용자: 송장은 뽑혔는데 안 나간 것 (그 날짜만)
+  return {v, m, f};
 }
-function outDiff(r, A) {
+function outT(r) {
   const T = {}; (r.cells || []).forEach(([p, c, s, q]) => { const k = key(p, c, s); T[k] = T[k] || {p: norm(p), c: norm(c), s: norm(s), q: 0}; T[k].q += +q; });
+  return T;
+}
+function outDiff(r, A, F = {}) {
+  const T = outT(r);
   const out = [];
   new Set([...Object.keys(T), ...Object.keys(A)]).forEach(k => {
-    const t = T[k] ? T[k].q : 0, a = A[k] ? A[k].q : 0;
+    const t = Math.max(0, (T[k] ? T[k].q : 0) - (F[k] ? F[k].q : 0)), a = A[k] ? A[k].q : 0;
     if (t !== a) { const x = T[k] || A[k]; out.push({k, p: x.p, c: x.c, s: x.s, t, a}); }
   });
   return out.sort((x, y) => x.k.localeCompare(y.k, 'ko', {numeric: true}));   // 12/4 사용자: 상품명 오름차순 (숫자는 크기대로)
@@ -2473,24 +2478,31 @@ async function outCalc() {
 }
 async function outShow() {
   const r = OUT.r; if (!r) return;
-  const day = $('out-date').value; const {v, m} = await outApplied(day); OUT.A = m; OUT.meta = v;
+  const day = $('out-date').value; const {v, m, f} = await outApplied(day); OUT.A = m; OUT.meta = v; OUT.F = f;
   await renderOut();
-  const diffs = outDiff(r, m);
+  const diffs = outDiff(r, m, f);
   const minus = diffs.filter(d => d.t > d.a).reduce((s, d) => s + d.t - d.a, 0), back = diffs.filter(d => d.t < d.a).reduce((s, d) => s + d.a - d.t, 0);
   const stop = r.noResult > 0 ? `주문 줄 ${r.noResult}개가 결과가 없어요 (누락 위험) → 반영을 막았어요. 사장님께 알려 주세요.` : (v.pending ? '지난번 반영이 중간에 끊겼어요 → 반영을 막았어요. 사장님 확인 필요.' : '');
-  const rows = diffs.map(d => { const now = stockOf(d.p, d.c, d.s); const ch = -(d.t - d.a); const aft = now === null ? ch : now + ch;
-    return `<tr${aft < 0 ? ' style="background:#d9f7be;color:#1f3d0c"' : ''}><td><b>${esc(d.p)}</b></td><td>${esc(d.c)}</td><td>${esc(d.s)}</td><td class="num">${fmt(d.a)}</td><td class="num">${fmt(d.t)}</td><td class="num"><b>${ch > 0 ? '+' : ''}${fmt(ch)}</b></td><td class="num">${now === null ? '<span class="pill warn">칸 없음</span>' : fmt(now)}</td><td class="num">${fmt(aft)}</td></tr>`; }).join('');
+  // 12/9 사용자: '안 나감' 칸 (송장은 뽑혔는데 물건이 안 나감 → 그만큼 덜 뺌, 그 날짜만)
+  const T = outT(r), ks = new Set(diffs.map(d => d.k)); Object.keys(f).forEach(k => ks.add(k)); if (OUT.all) Object.keys(T).forEach(k => ks.add(k));
+  OUT.rows = [...ks].sort((x, y) => x.localeCompare(y, 'ko', {numeric: true})).map(k => { const x = T[k] || m[k] || f[k], raw = T[k] ? T[k].q : 0, fq = f[k] ? f[k].q : 0;
+    return {k, id: f[k] ? f[k].id : null, p: x.p, c: x.c, s: x.s, raw, f: fq, t: Math.max(0, raw - fq), a: m[k] ? m[k].q : 0}; });
+  const fTot = OUT.rows.reduce((s, d) => s + Math.min(d.f, d.raw), 0);
+  const rows = OUT.rows.map((d, i) => { const now = stockOf(d.p, d.c, d.s); const ch = -(d.t - d.a); const aft = now === null ? ch : now + ch;
+    const fc = `<button class="btn" data-ofi="${i}" data-ofd="-1" style="padding:0 9px"${d.f ? '' : ' disabled'}>−</button> <b style="display:inline-block;min-width:16px;text-align:center${d.f ? ';color:var(--bad,#c00)' : ''}">${fmt(d.f)}</b> <button class="btn" data-ofi="${i}" data-ofd="1" style="padding:0 9px"${d.f < d.raw ? '' : ' disabled'}>+</button>${d.f > d.raw ? ' <span class="pill warn">주문이 줄었어요 · 취소와 겹치는지 확인</span>' : ''}`;
+    return `<tr${aft < 0 ? ' style="background:#d9f7be;color:#1f3d0c"' : ''}><td><b>${esc(d.p)}</b></td><td>${esc(d.c)}</td><td>${esc(d.s)}</td><td class="num">${fmt(d.a)}</td><td class="num">${fmt(d.raw)}</td><td class="num" style="white-space:nowrap">${fc}</td><td class="num"><b>${ch > 0 ? '+' : ''}${fmt(ch)}</b></td><td class="num">${now === null ? '<span class="pill warn">칸 없음</span>' : fmt(now)}</td><td class="num">${fmt(aft)}</td></tr>`; }).join('');
   const warns = (r.warns || []).map(w => `<div class="warnbox">⚠ ${esc(w[1])} · ${esc(String(w[3]).slice(-70))} · ${esc(w[4])}개 — ${esc(w[5])}</div>`).join('');
   $('out-prev').innerHTML = `<div class="card">
     <div class="chead"><span class="pname">${esc(r.date)} 출고 (${esc(r.stage)}${r.stage === '1차' ? ' · 보내기 전' : ' · 보내기 뒤 확정'})</span><span class="muted">계산 ${esc(r.at)} · 주문 줄 ${fmt(r.lines)}</span>
-      <div class="stats"><span>그날 출고 <b>${fmt(r.total)}</b></span><span>이미 뺀 것 <b>${fmt(Object.values(m).reduce((s, x) => s + x.q, 0))}</b></span><span>이번에 더 뺌 <b>${fmt(minus)}</b></span><span>이번에 되돌림 <b>${fmt(back)}</b></span></div></div>
+      <div class="stats"><span>그날 출고 <b>${fmt(r.total)}</b></span><span>이미 뺀 것 <b>${fmt(Object.values(m).reduce((s, x) => s + x.q, 0))}</b></span><span>이번에 더 뺌 <b>${fmt(minus)}</b></span><span>이번에 되돌림 <b>${fmt(back)}</b></span>${fTot ? `<span>안 나감 <b style="color:var(--bad,#c00)">${fmt(fTot)}</b></span>` : ''}</div></div>
     <div class="pad" style="padding-bottom:0">
       ${stop ? `<div class="warnbox">⛔ ${esc(stop)}</div>` : ''}
       ${diffs.length ? '' : '<p style="margin:0 0 10px"><b>✅ 바뀐 게 없어요.</b> 이 날 출고는 V6 에 이미 다 반영돼 있어요.</p>'}
+      <p style="margin:0 0 10px"><button class="btn" onclick="OUT.all = !OUT.all; outShow()">${OUT.all ? '바뀌는 칸만 보기' : '그날 출고 전체 보기'}</button> <span class="muted">송장은 뽑혔는데 물건이 안 나간 칸은 <b>안 나감</b>의 [+]를 누르세요 → [반영하기] 때 그만큼 덜 빼요 (이미 뺀 칸이면 다시 더해요). 이 날짜에만 적용돼요.</span></p>
       ${warns ? `<p class="muted" style="margin:0 0 6px">아래 ${(r.warns || []).length}줄은 <b>안 빼요</b> (시트에 없는 상품·확인 필요):</p>${warns}` : ''}
       ${+r.excluded ? `<p class="muted">외부 주문 제외 ${fmt(r.excluded)}개는 안 뺌</p>` : ''}${+r.cancelled ? `<p class="muted">[취소] ${fmt(r.cancelled)}개는 안 뺌</p>` : ''}${+r.pending ? `<p class="muted">미송 ${fmt(r.pending)}개는 나가는 날 뺌</p>` : ''}
     </div>
-    ${diffs.length ? `<div class="tbox"><table class="t"><tr><th>상품</th><th>색상</th><th>사이즈</th><th style="text-align:right">이미 뺀</th><th style="text-align:right">새 계산</th><th style="text-align:right">이번 변화</th><th style="text-align:right">지금 재고</th><th style="text-align:right">반영 뒤</th></tr>${rows}</table></div>`
+    ${OUT.rows.length ? `<div class="tbox"><table class="t"><tr><th>상품</th><th>색상</th><th>사이즈</th><th style="text-align:right">이미 뺀</th><th style="text-align:right">새 계산</th><th style="text-align:right">안 나감</th><th style="text-align:right">이번 변화</th><th style="text-align:right">지금 재고</th><th style="text-align:right">반영 뒤</th></tr>${rows}</table></div>`
       : ''}
     <div class="sticky-act"><span class="muted">${diffs.length ? `${diffs.length}칸이 바뀌어요. 연두색 줄 = 반영 뒤 마이너스 (재고조사 대상)` : ''}</span><span style="margin-left:auto"></span>
       ${Object.keys(m).length ? `<button class="btn" onclick="outUndo()">이 날 반영 전부 되돌리기</button>` : ''}
@@ -2520,18 +2532,33 @@ async function outApply() {
   const day = $('out-date').value, r = OUT.r;
   if (ymd2(day) !== r.date) { toast('날짜가 바뀌었어요. 다시 계산해 주세요', true); return; }
   await outLock(day, async () => {
-    const {v, m} = await outApplied(day); OUT.A = m;            // 누르는 순간 다시 읽음 (그사이 다른 사람이 반영했을 수 있음)
+    const {v, m, f} = await outApplied(day); OUT.A = m;            // 누르는 순간 다시 읽음 (그사이 다른 사람이 반영했을 수 있음)
     if (v.pending) { toast('지난번 반영이 중간에 끊겼어요. 사장님 확인 전까지 막아요', true); return; }
     if (r.noResult > 0) { toast('결과 없는 주문 줄이 있어 막았어요', true); return; }
-    const diffs = outDiff(r, m);
+    const diffs = outDiff(r, m, f);
     if (!diffs.length) { toast('이미 다 반영돼 있어요'); return; }
     const minus = diffs.filter(d => d.t > d.a).reduce((s, d) => s + d.t - d.a, 0), back = diffs.filter(d => d.t < d.a).reduce((s, d) => s + d.a - d.t, 0);
-    if (!await confirmBox(`${r.date} 출고 반영`, `<p><b>${diffs.length}칸</b>: ${fmt(minus)}켤레 빼고${back ? `, ${fmt(back)}켤레 되돌려요` : '요'}.</p>`, '반영하기')) return;
-    const w = await outWrite(day, diffs, '출고', `${r.date} 주문 출고 (${r.stage}, 출고 버튼)`, r.stage);
+    const T = outT(r), fTot = Object.entries(f).reduce((s, [k, x]) => s + Math.min(x.q, T[k] ? T[k].q : 0), 0);
+    if (!await confirmBox(`${r.date} 출고 반영`, `<p><b>${diffs.length}칸</b>: ${fmt(minus)}켤레 빼고${back ? `, ${fmt(back)}켤레 되돌려요` : '요'}.</p>${fTot ? `<p>안 나감 <b>${fmt(fTot)}켤레</b>는 안 빼요.</p>` : ''}`, '반영하기')) return;
+    const w = await outWrite(day, diffs, '출고', `${r.date} 주문 출고 (${r.stage}, 출고 버튼)${fTot ? ` · 안 나감 ${fTot}켤레 뺌` : ''}`, r.stage);
     if (w) toast(`반영 끝: ${w.done.length}칸${w.fails.length ? ` · 못 한 상품 ${w.fails.length}개` : ''}`, !!w.fails.length);
   });
   await outShow();
 }
+document.addEventListener('click', async e => {     // 12/9 사용자: '안 나감' [−][+] → 그 날짜 출고반영/안나감 에만 저장 (재고는 [반영하기] 때 바뀜)
+  const b = e.target.closest('[data-ofi]'); if (!b || b.disabled) return;
+  if (liveBlock() || !OUT.r) return;
+  const x = (OUT.rows || [])[+b.dataset.ofi], d = +b.dataset.ofd, day = $('out-date').value; if (!x) return;
+  if (ymd2(day) !== OUT.r.date) { toast('날짜가 바뀌었어요. 다시 계산해 주세요', true); return; }
+  document.querySelectorAll('[data-ofi]').forEach(y => { y.disabled = true; });
+  const id = x.id || x.k.replace(/[.#$\[\]\/]/g, '_'), by = S.user.email || '';
+  try {
+    await db.ref(`${OUTP}/${day}/안나감/${id}`).transaction(cur => { const q = Math.min(x.raw, Math.max(0, ((cur && +cur.q) || 0) + d)); return q ? {p: x.p, c: x.c, s: x.s, q, by, at: Date.now()} : null; });
+  } catch (er) { toast('저장 못 했어요: ' + er.message, true); }
+  const tb = document.querySelector('#out-prev .tbox'), sy = tb ? tb.scrollTop : 0, wy = window.scrollY;
+  await outShow();
+  const tb2 = document.querySelector('#out-prev .tbox'); if (tb2) tb2.scrollTop = sy; window.scrollTo(0, wy);
+});
 async function outUndo() {
   if (liveBlock()) return;
   const day = $('out-date').value;
