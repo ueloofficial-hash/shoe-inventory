@@ -2233,15 +2233,25 @@ async function renderOut() {
 }
 // 12/7 사용자: 다른 직원이 다른 사이트에서 수집한 등록전 엑셀을 출고에 넣음 → [출고 계산하기] 때 같이 읽어서 뺌 (같은 매칭규칙)
 const OX_DIR = '★재고연동/테스트/출고차감/추가엑셀';
+// 12/9 사용자: 실장님 PC(1.배송 폴더 없음)에서도 넣게 → 엑셀을 V6(Firebase)에 올림. 출고 계산(사장님 PC)할 때 내려받아 같이 읽음
+const OX_FB = ROOT + '추가엑셀';
+const oxDk = day => String(day).replace(/\./g, '-');           // Firebase 키에는 '.' 못 씀 (26.12.09 → 26-12-09)
+// 출고 계산이 원래 자동으로 읽는 파일 → 또 넣으면 두 번 빠짐 → 막음
+const OX_AUTO = /★G마켓\s*통합|★전체\s*통합\s*(등록용|등록전|미송)|★이지웰\s*통합|이유몰\s*등록|알리.*등록전/;
+async function oxHash(buf) { const h = await crypto.subtle.digest('SHA-256', buf); return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join(''); }
+const oxB64 = buf => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+const oxBytes = b64 => { const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+async function oxList(day) { const v = (await db.ref(`${OX_FB}/${oxDk(day)}`).once('value')).val() || {}; return Object.entries(v).filter(([, x]) => x && x.name).map(([id, x]) => Object.assign({id}, x)).sort((a, b) => (a.at || 0) - (b.at || 0)); }
 async function outExtraUi() {
-  const el = $('out-extra'); if (!el || !window.showDirectoryPicker) return;
+  const el = $('out-extra'); if (!el) return;
   const day = ymd2($('out-date').value || today());
-  const R = await ocPerm('root', false);
+  const R = window.showDirectoryPicker ? await ocPerm('root', false) : null;
   const names = R ? (await ocList(await ocSub(R, OX_DIR))).filter(([n, x]) => x.kind === 'file' && n.startsWith(day + ' ')).map(([n]) => n).sort() : [];
+  let fb = []; try { fb = await oxList(day); } catch (e) {}
   el.innerHTML = `<div style="margin:3px 0">📎 다른 사이트 주문 엑셀: <label class="btn" style="padding:2px 10px;font-size:12px">엑셀 넣기<input type="file" accept=".xlsx" multiple hidden onchange="outExtraAdd(this)"></label>
-    <span class="muted">또는 엑셀 파일을 이 칸에 끌어다 놓기 · 등록전 엑셀(품목명·수량 칸)을 넣고 [출고 계산하기]를 누르면 같이 빼요</span></div>`
-    + (R ? (names.length ? names.map(n => `<div style="margin:2px 0 2px 18px">· ${esc(n.slice(9))} <button class="btn" style="padding:0 8px;font-size:12px" data-oxdel="${esc(n)}">✕</button></div>`).join('') : '')
-      : '<div class="muted" style="margin-left:18px">(넣은 파일 목록은 [출고 계산하기]로 폴더를 허락한 뒤에 보여요)</div>');
+    <span class="muted">또는 엑셀 파일을 이 칸에 끌어다 놓기 · 등록전 엑셀(품목명·수량 칸)을 넣으면 [출고 계산하기] 때 같이 빼요 (어느 PC에서 넣어도 돼요)</span></div>`
+    + fb.map(x => `<div style="margin:2px 0 2px 18px">· ${esc(x.name)} <span class="muted">(${fmt(x.n || 0)}줄 · ${esc((x.by || '').split('@')[0])} ${x.at ? hhmm(x.at) : ''})</span> <button class="btn" style="padding:0 8px;font-size:12px" data-oxfb="${esc(x.id)}" data-oxname="${esc(x.name)}">✕</button></div>`).join('')
+    + names.map(n => `<div style="margin:2px 0 2px 18px">· ${esc(n.slice(9))} <span class="muted">(이 PC 폴더)</span> <button class="btn" style="padding:0 8px;font-size:12px" data-oxdel="${esc(n)}">✕</button></div>`).join('');
 }
 async function outExtraAdd(inp) { const fs = [...inp.files]; inp.value = ''; return outExtraFiles(fs); }
 // 12/7 사용자: [엑셀 넣기] 버튼 + 끌어다 놓기 두 가지
@@ -2254,28 +2264,54 @@ async function outExtraAdd(inp) { const fs = [...inp.files]; inp.value = ''; ret
 })();
 async function outExtraFiles(fs) {
   if (!fs.length) return;
-  const R = await ocPerm('root', true);
-  if (!R) { toast('1.배송 폴더 허락이 필요해요. [출고 계산하기]를 한 번 누르고 "허용"을 눌러 주세요', true); return; }
+  if (!S.loaded || !S.user) { toast('로그인하고 재고를 불러온 뒤에 넣어 주세요', true); return; }
   const day = ymd2($('out-date').value || today());
-  let d = R; for (const p of OX_DIR.split('/')) d = await d.getDirectoryHandle(p, {create: true});
-  const ok = [];
+  const old = await oxList(day), have = new Map(old.map(x => [x.hash, x]));
+  const ok = [], bad = [];
   for (const f of fs) {
-    if (!/\.xlsx$/i.test(f.name)) { toast(`${f.name}: xlsx 파일만 넣을 수 있어요`, true); continue; }
-    let n = 0;
+    if (!/\.xlsx$/i.test(f.name)) { bad.push(`${f.name}: xlsx 파일만 넣을 수 있어요`); continue; }
+    const base = f.name.replace(/^\d{2}\.\d{2}\.\d{2}\s+/, '');
+    if (OX_AUTO.test(f.name)) { bad.push(`${f.name}: 출고 계산이 원래 자동으로 읽는 파일이에요. 또 넣으면 두 번 빠져서 막았어요`); continue; }
+    if (f.size > 5 * 1024 * 1024) { bad.push(`${f.name}: 5MB가 넘어요`); continue; }
+    let n = 0, buf;
     try {
-      const wb = XLSX.read(await f.arrayBuffer(), {type: 'array'});
+      buf = await f.arrayBuffer();
+      const wb = XLSX.read(buf, {type: 'array'});
       const aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: 1, raw: false, defval: ''});
       const h = (aoa[0] || []).map(x => String(x).trim()), ip = ['품목명', '상품명', '품명'].map(x => h.indexOf(x)).find(i => i >= 0);
-      if (ip === undefined) { toast(`${f.name}: 첫 줄에 "품목명" 칸이 없어요 (등록전 엑셀인지 확인)`, true); continue; }
+      if (ip === undefined) { bad.push(`${f.name}: 첫 줄에 "품목명" 칸이 없어요 (등록전 엑셀인지 확인)`); continue; }
       n = aoa.slice(1).filter(r => String(r[ip] || '').trim()).length;
-    } catch (e) { toast(`${f.name}: 엑셀을 못 읽었어요`, true); continue; }
-    const name = `${day} ${f.name.replace(/^\d{2}\.\d{2}\.\d{2}\s+/, '')}`;
-    const w = await (await d.getFileHandle(name, {create: true})).createWritable();
-    await w.write(await f.arrayBuffer()); await w.close();
-    ok.push(`${f.name} (${n}줄)`);
+    } catch (e) { bad.push(`${f.name}: 엑셀을 못 읽었어요 (누가 엑셀로 열어 두었으면 닫거나, 바탕화면에 복사해서 넣어 주세요)`); continue; }
+    const hash = await oxHash(buf);
+    const dup = have.get(hash) || old.find(x => x.name === base);
+    if (dup) { bad.push(`${f.name}: 이 날짜에 이미 넣은 파일이에요 (${dup.name} · ${(dup.by || '').split('@')[0]} ${dup.at ? hhmm(dup.at) : ''})`); continue; }
+    const id = uid(), rec = {name: base, n, size: f.size, hash, by: S.user.email || '', at: Date.now(), b64: oxB64(buf)};
+    await db.ref(`${OX_FB}/${oxDk(day)}/${id}`).set(rec);
+    have.set(hash, rec); old.push(Object.assign({id}, rec));
+    ok.push(`${base} (${n}줄)`);
   }
-  if (ok.length) { toast(`넣었어요: ${ok.join(', ')} → [출고 계산하기]를 눌러 주세요`); OUT.r = null; $('out-prev').innerHTML = ''; }
+  if (bad.length) await confirmBox(`⚠ 안 넣은 파일 ${bad.length}개`, `<p>${bad.map(esc).join('<br>')}</p>`, '확인');
+  if (ok.length) { toast(`넣었어요: ${ok.join(', ')} → [출고 계산하기] 때 같이 빼요`); OUT.r = null; $('out-prev').innerHTML = ''; }
   outExtraUi();
+}
+// 출고 계산 때: V6에 올라온 그날 엑셀을 계산 폴더(크롬 안)에 넣고, 자동으로 읽는 파일과 내용이 같으면 멈춤 (두 번 빠짐 방지)
+async function oxInject(py, date, autoPaths) {
+  const dir = `${OC.W}/★재고연동/테스트/출고차감/추가엑셀`;
+  const list = await oxList(date), seen = new Set(), names = [];
+  try { for (const n of py.FS.readdir(dir)) if (n !== '.' && n !== '..') seen.add(n); } catch (e) {}
+  const autoH = new Map();
+  for (const p of autoPaths) { try { const b = py.FS.readFile(p); if (b.length) autoH.set(await oxHash(b), p.split('/').pop()); } catch (e) {} }
+  const extraH = new Map();
+  for (const n of seen) { const b = py.FS.readFile(`${dir}/${n}`); const h = await oxHash(b); if (autoH.has(h)) throw new Error(`넣은 엑셀 "${n.slice(9)}" 이(가) 자동으로 읽는 "${autoH.get(h)}" 과 똑같아요 → 두 번 빠지니 ✕로 빼고 다시 계산해 주세요`); extraH.set(h, n); }
+  for (const x of list) {
+    const b = oxBytes(x.b64 || ''), h = await oxHash(b);
+    if (h !== x.hash) throw new Error(`V6에 올린 엑셀 "${x.name}" 이(가) 깨졌어요 → ✕로 빼고 다시 넣어 주세요`);
+    if (autoH.has(h)) throw new Error(`넣은 엑셀 "${x.name}" 이(가) 자동으로 읽는 "${autoH.get(h)}" 과 똑같아요 → 두 번 빠지니 ✕로 빼고 다시 계산해 주세요`);
+    if (extraH.has(h)) throw new Error(`넣은 엑셀 "${x.name}" 이(가) 이 PC 폴더에 넣은 "${extraH.get(h).slice(9)}" 과 똑같아요 → 하나를 ✕로 빼 주세요`);
+    let fn = `${date} ${x.name}`; if (seen.has(fn)) fn = `${date} ${x.name.replace(/\.xlsx$/i, '')} (V6 ${x.id.slice(-4)}).xlsx`;
+    py.FS.mkdirTree(dir); py.FS.writeFile(`${dir}/${fn}`, b); seen.add(fn); extraH.set(h, fn); names.push(fn);
+  }
+  return names;
 }
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-oxdel]'); if (!b) return;
@@ -2283,6 +2319,14 @@ document.addEventListener('click', async e => {
   if (!await confirmBox('넣은 엑셀 빼기', `<p><b>${esc(n.slice(9))}</b> 를 빼요. 이미 [반영하기] 했다면 다시 계산·반영할 때 그만큼 되돌려요.</p>`, '빼기', true)) return;
   const R = await ocPerm('root', true); if (!R) { toast('1.배송 폴더 허락이 필요해요', true); return; }
   try { await (await ocSub(R, OX_DIR)).removeEntry(n); toast('뺐어요 → [출고 계산하기]를 다시 눌러 주세요'); OUT.r = null; $('out-prev').innerHTML = ''; }
+  catch (er) { toast('못 뺐어요: ' + er.message, true); }
+  outExtraUi();
+});
+document.addEventListener('click', async e => {   // 12/9: V6에 올린 엑셀 빼기
+  const b = e.target.closest('[data-oxfb]'); if (!b) return;
+  const id = b.dataset.oxfb, nm = b.dataset.oxname, day = ymd2($('out-date').value || today());
+  if (!await confirmBox('넣은 엑셀 빼기', `<p><b>${esc(nm)}</b> 를 빼요. 이미 [반영하기] 했다면 다시 계산·반영할 때 그만큼 되돌려요.</p>`, '빼기', true)) return;
+  try { await db.ref(`${OX_FB}/${oxDk(day)}/${id}`).set(null); toast('뺐어요 → [출고 계산하기]를 다시 눌러 주세요'); OUT.r = null; $('out-prev').innerHTML = ''; }
   catch (er) { toast('못 뺐어요: ' + er.message, true); }
   outExtraUi();
 });
@@ -2467,10 +2511,12 @@ async function ocPut(py, dst, fh, empty) {
   const data = empty ? new Uint8Array(0) : new Uint8Array(await f.arrayBuffer());
   py.FS.mkdirTree(dst.slice(0, dst.lastIndexOf('/'))); py.FS.writeFile(dst, data);
   const t = f.lastModified || Date.now(); py.FS.utime(dst, t, t);
+  if (!empty && OC.auto && /\.(xlsx|csv)$/i.test(dst) && !dst.includes('/테스트/출고차감/')) OC.auto.push(dst);   // 12/9: 자동으로 읽는 주문 파일 (추가 엑셀과 같은지 비교용)
 }
 async function ocLoad(py, dirs, date) {     // 그날 계산에 쓰는 파일만 크롬 안으로 (출고차감.py 가 읽는 것과 같은 목록)
   const W = OC.W, R = dirs.root;
   const rbad = await ocCheck('root', R); if (rbad) throw new Error(rbad);
+  OC.auto = [];
   py.runPython("import shutil; shutil.rmtree('/w', ignore_errors=True)");
   py.FS.mkdirTree(W + '/★재고연동/테스트/출고차감/미송스냅샷'); py.FS.mkdirTree(OC.GM); py.FS.mkdirTree(W + '/★전체/logs_send');
   for (const [n, x] of await ocList(await ocSub(R, '★재고연동')))
@@ -2505,6 +2551,7 @@ async function ocLoad(py, dirs, date) {     // 그날 계산에 쓰는 파일만
   const gbad = await ocCheck('gm', dirs.gm).catch(e => e.message || String(e));   // NAS 끊김을 '그날 G마켓 없음' 으로 착각하지 않게
   if (gbad) throw new Error('G마켓 폴더(NAS)를 못 읽어요 → NAS 연결 확인 후 다시 눌러 주세요. (' + gbad + ')');
   try { await ocPut(py, `${OC.GM}/${gn}`, await dirs.gm.getFileHandle(gn)); } catch (e) { if (e.name !== 'NotFoundError') throw new Error('G마켓 폴더(NAS)를 못 읽어요. NAS 연결을 확인해 주세요: ' + e.message); }
+  await oxInject(py, date, OC.auto);   // 12/9: 다른 PC에서 V6에 올린 추가 엑셀
 }
 async function ocSave(py, root, paths) {    // 바뀐 결과 파일만 1.배송 폴더에 다시 씀
   for (const p of paths) {
