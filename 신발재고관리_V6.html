@@ -2036,6 +2036,13 @@ async function readGo() {
       await outExtraFiles(mv);
       if (!txt && !RD.imgs.length) return;
     }
+  } else {   // 12/9 사용자: 입고 탭에 송장 양식 엑셀을 넣으면 출고 탭으로 안내하고 입고로는 안 읽음
+    const mv = []; for (const f of RD.imgs) if (await oxIsOrderXls(f)) mv.push(f);
+    if (mv.length) {
+      RD.imgs = RD.imgs.filter(f => !mv.includes(f)); drawThumbs();
+      await confirmBox('주문·송장 엑셀이에요', `<p><b>${mv.map(f => esc(f.name)).join(', ')}</b></p><p>첫 줄에 '품목명' 칸이 있는 주문·송장 엑셀이라 <b>입고로는 안 읽어요.</b></p><p>재고에서 빼려면 <b>🚚 출고</b> 탭에 넣어 주세요.</p>`, '알겠어요');
+      if (!txt && !RD.imgs.length) return;
+    }
   }
   $('rd-go').disabled = true; $('rd-go').textContent = '읽는 중…';
   const docs = [];
