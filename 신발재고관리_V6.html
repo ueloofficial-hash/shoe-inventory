@@ -2279,13 +2279,47 @@ async function oxHash(buf) { const h = await crypto.subtle.digest('SHA-256', buf
 const oxB64 = buf => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
 const oxBytes = b64 => { const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
 async function oxList(day) { const v = (await db.ref(`${OX_FB}/${oxDk(day)}`).once('value')).val() || {}; return Object.entries(v).filter(([, x]) => x && x.name).map(([id, x]) => Object.assign({id}, x)).sort((a, b) => (a.at || 0) - (b.at || 0)); }
+// 12/10 사용자: "명확하게 빠졌다" 보이게 → 반영된 엑셀: 뺀 칸 + 재고(전 → 뒤) + 엑셀에 적힌 줄
+async function oxDetailHtml(x, doneRows) {
+  const cells = (x.cells || []).filter(c => +c[3]), tot = cells.reduce((s, c) => s + (+c[3]), 0);
+  let L = doneRows ? doneRows.map(d => ({product: d.product, color: d.color, size: d.size, before: d.before, after: d.after})) : [];
+  if (!doneRows) {
+    try {
+      const d = new Date(x.at || Date.now()), ld = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const t1 = (x.doneAt || x.at || 0) + 60000;
+      L = Object.values((await db.ref(`${PATH.log}/${ld}`).once('value')).val() || {}).filter(l => l && l.memo === `추가엑셀: ${x.name}` && (!x.by || l.by === x.by) && l.at >= (x.at || 0) - 5000 && l.at <= t1);
+    } catch (e) {}
+  }
+  const findL = (p, c, s) => L.find(l => key(l.product, l.color, l.size) === key(p, c, s));
+  const rows = cells.map(([p, c, s, q]) => { const l = findL(p, c, s);
+    return `<tr><td><b>${esc(p)}</b></td><td>${esc(c)}</td><td>${esc(s)}</td><td class="num"><b style="color:var(--bad,#c00)">−${fmt(q)}</b></td><td class="num">${l ? `${fmt(l.before)} → <b>${fmt(l.after)}</b>` : '<span class="muted">기록 확인 필요</span>'}</td></tr>`; }).join('');
+  let fileH = '';
+  try {
+    const wb = XLSX.read(oxBytes(x.b64 || ''), {type: 'array'});
+    const aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: 1, raw: false, defval: ''});
+    const h = (aoa[0] || []).map(v => String(v).trim()), ix = L2 => L2.map(k => h.indexOf(k)).find(i => i >= 0);
+    const iN = ix(['받는분성명', '수령인명', '수령인', '받는분', '고객명', '이름']), iP = ix(['품목명', '상품명', '품명']), iQ = ix(['내품수량', '수량', '주문수량']);
+    const body = aoa.slice(1).filter(r => iP !== undefined && String(r[iP] || '').trim());
+    fileH = body.length ? `<p class="muted" style="margin:10px 0 4px">엑셀에 적힌 줄 (${fmt(body.length)}줄)</p><div class="tbox" style="max-height:200px"><table class="t"><tr>${iN !== undefined ? '<th>받는분</th>' : ''}<th>품목명</th><th style="text-align:right">수량</th></tr>${body.slice(0, 300).map(r => `<tr>${iN !== undefined ? `<td>${esc(r[iN])}</td>` : ''}<td>${esc(String(r[iP]).replace(/\s+/g, ' ').slice(0, 90))}</td><td class="num">${iQ !== undefined ? esc(r[iQ]) : ''}</td></tr>`).join('')}</table></div>` : '';
+  } catch (e) {}
+  return `<p style="font-size:15px">✅ <b>재고에서 빠졌어요: ${fmt(cells.length)}칸 ${fmt(tot)}켤레</b> <span class="muted">(${esc((x.by || '').split('@')[0])} ${hhmm(x.doneAt || x.at || Date.now())} 반영)</span></p>
+    ${rows ? `<div class="tbox" style="max-height:260px"><table class="t"><tr><th>상품</th><th>색상</th><th>사이즈</th><th style="text-align:right">뺀 개수</th><th style="text-align:right">재고 (전 → 뒤)</th></tr>${rows}</table></div>` : ''}
+    ${(x.fails || []).length ? `<div class="warnbox">⚠ 못 뺀 상품: ${esc(x.fails.join(', '))}</div>` : ''}${fileH}
+    <p class="muted" style="margin-top:8px">같은 파일을 다시 넣어도 또 빠지지 않아요. 잘못 넣었으면 목록의 ✕ 로 되돌려요.</p>`;
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-oxshow]'); if (!b) return;
+  const x = (await oxList(ymd2($('out-date').value || today()))).find(y => y.id === b.dataset.oxshow);
+  if (!x) { toast('목록이 바뀌었어요. 다시 눌러 주세요', true); outExtraUi(); return; }
+  await confirmBox(`✅ ${x.name}`, await oxDetailHtml(x), '닫기');
+});
 async function outExtraUi() {
   const el = $('out-extra'); if (!el) return;
   const day = ymd2($('out-date').value || today());
   const R = window.showDirectoryPicker ? await ocPerm('root', false) : null;
   const names = R ? (await ocList(await ocSub(R, OX_DIR))).filter(([n, x]) => x.kind === 'file' && n.startsWith(day + ' ')).map(([n]) => n).sort() : [];
   let fb = []; try { fb = await oxList(day); } catch (e) {}
-  const stx = x => x.st === '반영' ? `<span class="pill good">반영됨 ${fmt((x.cells || []).length)}칸 ${fmt((x.cells || []).reduce((s, c) => s + (+c[3] || 0), 0))}켤레</span>`
+  const stx = x => x.st === '반영' ? `<button class="pill good" data-oxshow="${esc(x.id)}" style="border:0;cursor:pointer" title="누르면 어느 칸이 몇 개 빠졌는지 보여요">✅ 반영됨 ${fmt((x.cells || []).length)}칸 ${fmt((x.cells || []).reduce((s, c) => s + (+c[3] || 0), 0))}켤레 · 자세히</button>`
     : x.st ? `<span class="pill bad">⚠ ${esc(x.st)} — 사장님 확인</span>` : '<span class="pill">출고 계산 때 같이 뺌</span>';
   el.innerHTML = `<div style="margin:3px 0">📎 다른 사이트 주문 엑셀: <label class="btn" style="padding:2px 10px;font-size:12px">엑셀 넣기<input type="file" accept=".xlsx,.xls" multiple hidden onchange="outExtraAdd(this)"></label>
     <span class="muted">또는 엑셀 파일을 이 칸에 끌어다 놓기 · 등록전 엑셀(품목명·수량 칸)을 넣으면 바로 계산해서 보여 주고, [반영하기]를 누르면 그 자리에서 빠져요 (어느 PC·어느 계정이든)</span></div>
@@ -2326,7 +2360,10 @@ async function outExtraFiles(fs) {
       if (isXls) { const one = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(one, wb.Sheets[wb.SheetNames[0]], 'Sheet1'); buf = XLSX.write(one, {type: 'array', bookType: 'xlsx'}); }
     } catch (e) { bad.push(`${f.name}: 엑셀을 못 읽었어요 (누가 엑셀로 열어 두었으면 닫거나, 바탕화면에 복사해서 넣어 주세요)`); continue; }
     const dup = have.get(hash) || old.find(x => x.name === base);
-    if (dup) { bad.push(`${f.name}: 이 날짜에 이미 넣은 파일이에요 (${dup.name} · ${(dup.by || '').split('@')[0]} ${dup.at ? hhmm(dup.at) : ''})`); continue; }
+    if (dup) {   // 12/10 사용자: 이미 빠졌는지 명확하게 → 반영된 파일이면 뺀 칸·재고(전→뒤)를 같이 보여 줌
+      if (dup.st === '반영') { await confirmBox(`✅ ${dup.name} — 이미 재고에서 빠졌어요`, `<p><b>${esc(f.name)}</b> 는 이 날짜에 <b>이미 넣고 반영한 파일</b>이에요. <b>또 빼지 않았어요.</b></p>` + await oxDetailHtml(dup), '확인'); continue; }
+      bad.push(`${f.name}: 이 날짜에 이미 넣은 파일이에요 (${dup.name} · ${(dup.by || '').split('@')[0]} ${dup.at ? hhmm(dup.at) : ''})`); continue;
+    }
     // 12/9 사용자: 넣은 사람 PC에서 바로 계산 → 미리보기 → [반영하기] 누르면 그 자리에서 빠짐 (사장님 PC 안 거침)
     if (OUT.busy) { bad.push(`${f.name}: 지금 출고 계산 중이에요. 끝난 뒤 다시 넣어 주세요`); continue; }
     let r;
@@ -2353,6 +2390,8 @@ async function outExtraFiles(fs) {
     const done = w.done.map(x => [x.product, x.color, x.size, x.before - x.after]);
     await ref.update({st: '반영', cells: done, fails: w.fails.map(x => x.join(' ')), doneAt: Date.now()});
     have.set(hash, rec); old.push(Object.assign({id}, rec));
+    Object.assign(rec, {id, st: '반영', cells: done, doneAt: Date.now()});
+    await confirmBox(`✅ ${base} — 재고에서 빠졌어요`, await oxDetailHtml(rec, w.done), '확인');   // 12/10 사용자: 반영 끝나면 뺀 칸·재고(전→뒤)를 바로 보여 줌
     ok.push(`${base} ${done.length}칸 ${fmt(done.reduce((s, x) => s + x[3], 0))}켤레`);
     if (w.fails.length) bad.push(`${f.name}: 못 뺀 상품 ${w.fails.length}개 (${w.fails.map(x => x.join(' ')).join(', ')})`);
   }
