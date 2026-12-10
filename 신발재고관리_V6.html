@@ -447,6 +447,7 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
   <div class="df2"><button class="btn" id="c-no">취소</button><button class="btn pri" id="c-yes">확인</button></div>
 </dialog>
 <div id="toast"></div>
+<button id="pcbak" class="btn pri hidden" style="position:fixed;right:16px;bottom:16px;z-index:50;box-shadow:0 2px 8px rgba(0,0,0,.2)" onclick="pcBackup(true)" title="1.배송\★재고연동\백업 폴더에 오늘 재고 백업(.json·.xlsx)을 저장해요. 크롬이 물으면 '방문할 때마다 허용'을 고르면 다음부터는 저절로 돼요">💾 오늘 PC 백업 저장</button>
 
 <script>
 'use strict';
@@ -532,7 +533,7 @@ function start() {
     S.updatedAt = v.updatedAt || 0;
     S.loaded = true; clearTimeout(timer);
     $('conn').textContent = LIVE.on ? '실시간 · V5 원본 (보기 전용)' : '실시간 연결'; $('conn').classList.remove('bad');
-    refresh(); autoBackup();
+    refresh(); autoBackup().then(() => pcBackup());   // 12/10: Firebase 백업 뒤 PC 폴더에도
   }, err => lockScreen('불러오기 실패: ' + err.message + ' (권한이 없는 계정일 수 있어요)'));
   db.ref(PATH.so).on('value', snap => { const m = {}; Object.entries(snap.val() || {}).forEach(([id, r]) => { if (r && r.product) m[key(r.product, r.color, r.size)] = Object.assign({id}, r); }); S.so = m; if (S.loaded) refresh(); });
   db.ref(PATH.plan).on('value', snap => { S.plans = snap.val() || {}; buildPlanMap(); if (S.loaded) refresh(); if (S.view === 'recv' && RT === 'plan') renderPlans(); });
@@ -1415,6 +1416,33 @@ async function bakUi() {
           <td><button class="btn sm" data-bakdl="${esc(k)}">내려받기</button> <button class="btn sm" data-bakrs="${esc(k)}">이 날로 되돌리기</button></td></tr>`; }).join('')}</table></div>`
       : '<div class="muted" style="margin-top:6px">아직 백업이 없어요 (오늘 처음 연 화면에서 곧 만들어져요)</div>');
 }
+/* 12/10 사용자: PC 폴더에도 날짜별 백업 — 1.배송\★재고연동\백업\V6재고_YY.MM.DD.json + .xlsx
+   내용 = 그날 Firebase 자동 백업 (그날 처음 V6 를 연 순간 = 보통 전날 마감 재고). 1.배송 폴더가 연결된 PC(대표님 PC)에서만, 하루 한 번, 안 지움.
+   크롬이 폴더 허락을 기억하면 저절로, 아니면 오른쪽 아래 [💾 PC 백업] 한 번 누르기 */
+async function pcBackup(ask) {
+  const btn = $('pcbak');
+  try {
+    if (LIVE.on || !S.loaded || !window.showDirectoryPicker || !(await ocGet('root'))) return;   // 폴더 연결 안 된 PC(직원 PC)는 안 함
+    const R = await ocPerm('root', !!ask);
+    if (!R) { if (btn) btn.classList.remove('hidden'); return; }
+    const d = today(), base = `V6재고_${d.slice(2).replace(/-/g, '.')}`;
+    const dir = await (await R.getDirectoryHandle('★재고연동')).getDirectoryHandle('백업', {create: true});
+    if ((await ocHas(dir, base + '.json', 'file')) && (await ocHas(dir, base + '.xlsx', 'file'))) { if (btn) btn.classList.add('hidden'); if (ask) toast(`오늘 PC 백업은 이미 있어요 (${base})`); return; }
+    const v = (await db.ref(`${PATH.bak}/${d}`).once('value')).val();
+    if (!v || !v.data) { if (ask) toast('오늘 자동 백업이 아직 없어요. 잠시 뒤 다시 눌러 주세요', true); return; }
+    const j = JSON.parse(v.data), when = new Date(v.at).toLocaleString('ko-KR', {hour12: false});
+    const put = async (name, data) => { const w = await (await dir.getFileHandle(name, {create: true})).createWritable(); await w.write(data); await w.close(); };
+    await put(base + '.json', new Blob([JSON.stringify(Object.assign({백업날짜: d, 저장시각: when, 누구화면: v.by || ''}, j))], {type: 'application/json'}));
+    const rows = [['탭', '상품', '색상', '사이즈', '재고']];
+    j.products.forEach(p => { if (p && !p.hidden) (p.colors || []).forEach(c => (c.sizes || []).forEach(z => rows.push([p.cat || '', norm(p.name), c.color, String(z.size), Number(z.stock) || 0]))); });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), '재고');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['백업 날짜', d], ['저장 시각', when], ['누구 화면', v.by || ''], ['칸', v.cells], ['재고 합계', v.total], ['설명', '그날 처음 V6 를 연 순간의 재고 (보통 전날 마감). 되돌리기는 같은 이름의 .json 또는 🧾 기록 탭 자동 백업']]), '정보');
+    await put(base + '.xlsx', new Blob([XLSX.write(wb, {type: 'array', bookType: 'xlsx'})]));
+    if (btn) btn.classList.add('hidden');
+    toast(`PC 백업 저장: ★재고연동\\백업\\${base} (.json · .xlsx)`);
+  } catch (e) { console.warn('PC 백업 실패', e); if (ask) toast('PC 백업 실패: ' + e.message, true); }
+}
 async function bakGet(k) {
   const v = (await db.ref(`${PATH.bak}/${k}`).once('value')).val();
   if (!v || !v.data) throw new Error('백업 내용을 못 찾았어요');
@@ -1754,6 +1782,8 @@ const RD = {imgs: [], docs: []};
 const THX = i => `<button type="button" title="이것만 빼기" onclick="event.stopPropagation();RD.imgs.splice(${i},1);drawThumbs()" style="position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:none;background:#d33;color:#fff;font-size:12px;line-height:20px;padding:0;cursor:pointer">✕</button>`;
 function drawThumbs() { const n = RD.imgs.length; $('rd-thumbs').innerHTML = RD.imgs.slice(0, 24).map((f, i) => `<span style="position:relative;display:inline-block">${fileKind(f) === 'img' ? `<img src="${URL.createObjectURL(f)}" title="${esc(f.name)}">` : `<span class="pill blue" title="${esc(f.name)}">${{pdf: '📄', txt: '💬', xls: '📊'}[fileKind(f)]} ${esc(f.name.length > 18 ? f.name.slice(0, 16) + '…' : f.name)}</span>`}${THX(i)}</span>`).join('') + (n > 24 ? `<span class="pill">+${n - 24}장</span>` : '') + (n ? `<span class="muted" style="align-self:center">사진 ${n}장</span>` : ''); }
 const okFile = f => /^image\//.test(f.type) || /\.(pdf|xlsx|xlsm|xls|csv|txt)$/i.test(f.name);
+// 12/10 사용자: 메모장 txt(ANSI·CP949) 한글 깨짐 → UTF-8 로 먼저 읽고, 안 맞으면 한글 윈도우 방식(euc-kr)으로
+async function txtRead(f) { const b = await f.arrayBuffer(); try { return new TextDecoder('utf-8', {fatal: true}).decode(b); } catch (e) { return new TextDecoder('euc-kr').decode(b); } }
 const fileKind = f => /^image\//.test(f.type) ? 'img' : /\.pdf$/i.test(f.name) ? 'pdf' : /\.txt$/i.test(f.name) ? 'txt' : 'xls';
 function addImgs(files) { const have = new Set(RD.imgs.map(f => f.name + '|' + f.size)); [...files].filter(f => okFile(f) && !have.has(f.name + '|' + f.size)).forEach(f => RD.imgs.push(f)); drawThumbs(); }
 function classify(rows) {
@@ -2057,7 +2087,7 @@ async function readGo() {
     const worker = async () => {
       while (next < imgs.length) {
         const i = next++, f = imgs[i];
-        try { out[i] = fileKind(f) === 'txt' ? Object.assign(parseText(kakaoTxt(await f.text())), {source: '카톡 ' + f.name}) : fileKind(f) === 'xls' ? await xlsToDoc(f) : aiToDoc(await aiRead(f), f.name); }
+        try { out[i] = fileKind(f) === 'txt' ? Object.assign(parseText(kakaoTxt(await txtRead(f))), {source: '카톡 ' + f.name}) : fileKind(f) === 'xls' ? await xlsToDoc(f) : aiToDoc(await aiRead(f), f.name); }
         catch (e) { out[i] = {source: '파일 ' + f.name, title: f.name, rows: [], warns: ['파일을 읽지 못했어요: ' + e.message], skipped: [], kind: '예정', failed: true}; }
         done++; show();
       }
