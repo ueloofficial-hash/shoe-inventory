@@ -2984,12 +2984,12 @@ document.addEventListener('click', e => {
 // 12/1 사용자: 입고 탭에 넣으면 입고(더함), 출고 탭에 넣으면 출고(뺌). 글·파일 칸은 하나를 두 탭이 같이 씀
 // 12/10 사용자: 오늘 넣을 서류 체크 — 저장하면 서류 이름(파일 이름)에 LCH·로켓·제트가 있는지 보고 저절로 ☑ (LCH 주문서 매일 입고, 로켓·제트 있을 때 출고)
 //   르키엘 출력용 바코드 = 르키엘 제트, 유엘로 출력용 바코드 = 유엘로 제트. 1차·2차 주문 = [출고 계산하기] → [반영하기] (바뀐 게 없어요도 체크)
-const DOC_CHK = [{k: 'LCH', label: 'LCH 주문서', re: /lch/i, kind: '입고', daily: true},
+const DOC_CHK = [{k: '1차', label: '1차 주문', kind: '출고', daily: true, calc: true},   // 12/10 사용자: 1차 → 2차 → LCH 순서로 앞에
+                 {k: '2차', label: '2차 주문', kind: '출고', daily: true, calc: true},
+                 {k: 'LCH', label: 'LCH 주문서', re: /lch/i, kind: '입고', daily: true},
                  {k: '로켓', label: '로켓 발주건', re: /로켓/, kind: '출고', tag: '로켓'},
                  {k: '르키엘제트', label: '르키엘 제트', re: /^(?=[\s\S]*출력용)(?=[\s\S]*르키엘)/, kind: '출고', tag: '르키엘 제트'},   // 12/10 사용자: '출력용' 이 있으면 제트, 르키엘·유엘로로 나눔
-                 {k: '유엘로제트', label: '유엘로 제트', re: /^(?=[\s\S]*출력용)(?=[\s\S]*유엘로)/, kind: '출고', tag: '유엘로 제트'},
-                 {k: '1차', label: '1차 주문', kind: '출고', daily: true, calc: true},
-                 {k: '2차', label: '2차 주문', kind: '출고', daily: true, calc: true}];
+                 {k: '유엘로제트', label: '유엘로 제트', re: /^(?=[\s\S]*출력용)(?=[\s\S]*유엘로)/, kind: '출고', tag: '유엘로 제트'}];
 const docChkOf = s => DOC_CHK.find(c => c.re && c.re.test(String(s || '')));
 async function chkMark(day, k, rec, onlyNew) {   // 체크 저장 (실패해도 재고 작업은 그대로)
   try { await db.ref(`${PATH.chk}/${day}/${k}`).transaction(o => onlyNew && o && !o.none ? undefined : Object.assign({n: (o && !o.none ? (o.n || 1) : 0) + 1, at: Date.now(), by: S.user.email || ''}, rec)); }
