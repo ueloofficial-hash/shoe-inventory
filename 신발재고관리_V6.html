@@ -303,6 +303,7 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
       <div class="card pad">
         <b>카톡 글을 붙여넣거나, 파일을 끌어다 놓으세요</b> <span class="muted">— 카톡 글·txt, 엑셀(칸 순서: 상품명·색상·사이즈·수량)은 무료. 사진·PDF 는 AI 키가 있어야 읽어요</span>
         <p class="muted" id="rd-help" style="margin:4px 0 10px">여기 넣은 건 전부 <b>입고</b>예요. 읽은 결과를 먼저 보여드리고, 저장하면 재고에 <b>더해요</b>. 서류에 적힌 합계와 안 맞으면 빨간 경고가 떠요.</p>
+        <div class="row" id="rd-chk" style="margin:0 0 10px;gap:6px;flex-wrap:wrap"></div>
         <div class="drop" id="rd-drop">
           <textarea id="rd-text" placeholder="예)&#10;11/19 키엘노엘 주문드릴게요.&#10;투톤장화 네이비 240/32&#10;뉴오픈 블랙 230/15 250/10 260/10 270/5&#10;&#10;사진은 여기로 끌어다 놓거나 Ctrl+V 로 붙여넣어도 돼요. 수십 장·폴더째 끌어다 놓아도 돼요."></textarea>
           <div class="thumbs" id="rd-thumbs"></div>
@@ -463,7 +464,7 @@ const firebaseConfig = {
 const ROOT = window.__V6_ROOT !== undefined ? window.__V6_ROOT : 'V6/';
 // 실시간 연결 (11/20): V5 원본 재고를 그대로 보여 줌. V6 에서는 원본에 절대 안 씀 (보기 전용)
 const LIVE = {on: window.__V6_LIVE !== undefined ? !!window.__V6_LIVE : false};   // 11/23 사장님: V5 말고 V6 자체 재고(V6/inventory)로
-const PATH = {inv: LIVE.on ? 'inventory' : ROOT + 'inventory', so: LIVE.on ? '품절표시' : ROOT + '품절표시', log: ROOT + '재고기록', sales: ROOT + '판매요약', plan: ROOT + '입고예정', cfg: ROOT + '설정', seen: ROOT + '읽은서류', nm: ROOT + '이름표', bak: ROOT + '백업', bakIdx: ROOT + '백업목록'};
+const PATH = {inv: LIVE.on ? 'inventory' : ROOT + 'inventory', so: LIVE.on ? '품절표시' : ROOT + '품절표시', log: ROOT + '재고기록', sales: ROOT + '판매요약', plan: ROOT + '입고예정', cfg: ROOT + '설정', seen: ROOT + '읽은서류', chk: ROOT + '서류체크', nm: ROOT + '이름표', bak: ROOT + '백업', bakIdx: ROOT + '백업목록'};
 const AI_MODEL = 'claude-opus-5-5';
 const SDK_URL = 'https://esm.sh/@anthropic-ai/sdk@1.11.0';
 firebase.initializeApp(firebaseConfig);
@@ -537,6 +538,7 @@ function start() {
   db.ref(PATH.plan).on('value', snap => { S.plans = snap.val() || {}; buildPlanMap(); if (S.loaded) refresh(); if (S.view === 'recv' && RT === 'plan') renderPlans(); });
   db.ref(PATH.cfg).on('value', snap => { S.cfg = snap.val() || {}; aiState(); if (S.loaded && S.view === 'home' && !DRG.on) renderHome(); });   // 12/8: 상품 순서·보이는 이름 바뀌면 바로
   db.ref(PATH.seen).on('value', snap => { S.seen = snap.val() || {}; });
+  chkWatch();   // 12/10 오늘 넣을 서류 체크
   db.ref(PATH.nm).on('value', snap => { nmSet(snap.val()); if (S.view === 'prod') nmList(); });
   db.ref(PATH.sales).on('value', snap => { const s = snap.val(); if (s && (s['판매'] || s['목록'])) { S.sales = {}; const addS = (p, c, z, n) => { const kk = key(p, c, z); S.sales[kk] = (S.sales[kk] || 0) + (+n || 0); }; if (s['목록']) Object.values(s['목록']).forEach(r => addS(r[0], r[1], r[2], r[3])); else Object.entries(s['판매']).forEach(([k, n]) => addS(...k.split('|'), n)); S.days = s['영업일'] || 14; S.period = (s['기간'] || []).join(' ~ '); if (S.loaded) refresh(); } });
   loadLogs(today()); for (let i = 1; i <= 6; i++) { const d = new Date(); d.setDate(d.getDate() - i); loadLogs(d.toISOString().slice(0, 10)); }
@@ -2165,13 +2167,16 @@ function docUse(di) {
 }
 async function storeDoc(x) {   // 확인창 없이 저장 (확인은 부르는 쪽에서)
   const {d, kind, title, use} = x;
+  const ck = kind === '예정' ? null : docChkOf(title + ' ' + (d.source || ''));   // 12/10 사용자: 서류 이름(파일 이름)으로 LCH·로켓·제트 알아보기
   if (kind === '예정') await savePlan(Object.assign({}, d, {title}), use);
   else {
     if (kind === '입고') for (const r of use) if (r.st === 'newp' && findProd(r.name) < 0) await createProduct(r.name, r.cat, [], []);
-    const memo = [title, d.memo, rdDiffMemo(d)].filter(Boolean).join(' · ');
+    const tag = ck && ck.tag && !title.startsWith(`[${ck.tag}]`) ? `[${ck.tag}] ` : '';   // 12/10 사용자: 로켓·제트는 재고 메모 앞에 [로켓]·[르키엘 제트]·[유엘로 제트]
+    const memo = [tag + title, d.memo, rdDiffMemo(d)].filter(Boolean).join(' · ');
     const res = await writeChanges(use.map(r => ({product: r.name, color: r.color, size: r.size, mode: 'add', value: kind === '출고' ? -r.qty : r.qty})), kind, memo, {allowNew: kind === '입고'});
     if (!res || !res.done.length) return false;
   }
+  if (ck) await chkMark(today(), ck.k, {title, kind});
   if (d.fp) await db.ref(PATH.seen + '/' + d.fp).set({at: Date.now(), by: S.user.email || '', kind, title});
   return true;
 }
@@ -2522,6 +2527,7 @@ async function outShow() {
   const diffs = outDiff(r, m, f);
   const minus = diffs.filter(d => d.t > d.a).reduce((s, d) => s + d.t - d.a, 0), back = diffs.filter(d => d.t < d.a).reduce((s, d) => s + d.a - d.t, 0);
   const stop = r.noResult > 0 ? `주문 줄 ${r.noResult}개가 결과가 없어요 (누락 위험) → 반영을 막았어요. 사장님께 알려 주세요.` : (v.pending ? '지난번 반영이 중간에 끊겼어요 → 반영을 막았어요. 사장님 확인 필요.' : '');
+  if (!diffs.length && !stop && ymd2(day) === r.date && DOC_CHK.some(c => c.calc && c.k === r.stage)) chkMark(day, r.stage, {title: `${r.date} 주문 출고 (${r.stage}) · 이미 다 반영됨`, kind: '출고'}, true);   // 12/10: 바뀐 게 없어요 = 다 반영됨 → 체크 (이미 있으면 그대로)
   // 12/9 사용자: '안 나감' 칸 (송장은 뽑혔는데 물건이 안 나감 → 그만큼 덜 뺌, 그 날짜만)
   const T = outT(r), ks = new Set(diffs.map(d => d.k)); Object.keys(f).forEach(k => ks.add(k)); if (OUT.all) Object.keys(T).forEach(k => ks.add(k));
   OUT.rows = [...ks].sort((x, y) => x.localeCompare(y, 'ko', {numeric: true})).map(k => { const x = T[k] || m[k] || f[k], raw = T[k] ? T[k].q : 0, fq = f[k] ? f[k].q : 0;
@@ -2581,6 +2587,7 @@ async function outApply() {
     if (!await confirmBox(`${r.date} 출고 반영`, `<p><b>${diffs.length}칸</b>: ${fmt(minus)}켤레 빼고${back ? `, ${fmt(back)}켤레 되돌려요` : '요'}.</p>${fTot ? `<p>안 나감 <b>${fmt(fTot)}켤레</b>는 안 빼요.</p>` : ''}`, '반영하기')) return;
     const w = await outWrite(day, diffs, '출고', `${r.date} 주문 출고 (${r.stage}, 출고 버튼)${fTot ? ` · 안 나감 ${fTot}켤레 뺌` : ''}`, r.stage);
     if (w) toast(`반영 끝: ${w.done.length}칸${w.fails.length ? ` · 못 한 상품 ${w.fails.length}개` : ''}`, !!w.fails.length);
+    if (w && DOC_CHK.some(c => c.calc && c.k === r.stage)) await chkMark(day, r.stage, {title: `${r.date} 주문 출고 (${r.stage})`, kind: '출고'});   // 12/10 사용자: 1차·2차 체크
   });
   await outShow();
 }
@@ -2975,8 +2982,46 @@ document.addEventListener('click', e => {
   const pt = e.target.closest('[data-pt]'); if (pt) { document.querySelectorAll('[data-pt]').forEach(b => b.classList.toggle('on', b === pt)); $('prod-new').classList.toggle('hidden', pt.dataset.pt !== 'new'); $('prod-add').classList.toggle('hidden', pt.dataset.pt !== 'add'); return; }
 });
 // 12/1 사용자: 입고 탭에 넣으면 입고(더함), 출고 탭에 넣으면 출고(뺌). 글·파일 칸은 하나를 두 탭이 같이 씀
+// 12/10 사용자: 오늘 넣을 서류 체크 — 저장하면 서류 이름(파일 이름)에 LCH·로켓·제트가 있는지 보고 저절로 ☑ (LCH 주문서 매일 입고, 로켓·제트 있을 때 출고)
+//   르키엘 출력용 바코드 = 르키엘 제트, 유엘로 출력용 바코드 = 유엘로 제트. 1차·2차 주문 = [출고 계산하기] → [반영하기] (바뀐 게 없어요도 체크)
+const DOC_CHK = [{k: 'LCH', label: 'LCH 주문서', re: /lch/i, kind: '입고', daily: true},
+                 {k: '로켓', label: '로켓 발주건', re: /로켓/, kind: '출고', tag: '로켓'},
+                 {k: '르키엘제트', label: '르키엘 제트', re: /^(?=[\s\S]*출력용)(?=[\s\S]*르키엘)/, kind: '출고', tag: '르키엘 제트'},   // 12/10 사용자: '출력용' 이 있으면 제트, 르키엘·유엘로로 나눔
+                 {k: '유엘로제트', label: '유엘로 제트', re: /^(?=[\s\S]*출력용)(?=[\s\S]*유엘로)/, kind: '출고', tag: '유엘로 제트'},
+                 {k: '1차', label: '1차 주문', kind: '출고', daily: true, calc: true},
+                 {k: '2차', label: '2차 주문', kind: '출고', daily: true, calc: true}];
+const docChkOf = s => DOC_CHK.find(c => c.re && c.re.test(String(s || '')));
+async function chkMark(day, k, rec, onlyNew) {   // 체크 저장 (실패해도 재고 작업은 그대로)
+  try { await db.ref(`${PATH.chk}/${day}/${k}`).transaction(o => onlyNew && o && !o.none ? undefined : Object.assign({n: (o && !o.none ? (o.n || 1) : 0) + 1, at: Date.now(), by: S.user.email || ''}, rec)); }
+  catch (e) { console.warn('서류체크', e); }
+}
+const CHK = {day: '', v: {}, ref: null};
+function chkWatch() {
+  const d = today(); if (CHK.day === d || !S.user) return;
+  if (CHK.ref) CHK.ref.off();
+  CHK.day = d; CHK.v = {}; drawChk();
+  CHK.ref = db.ref(`${PATH.chk}/${d}`);
+  CHK.ref.on('value', s => { CHK.v = s.val() || {}; drawChk(); }, err => { console.warn('서류체크', err); CHK.day = ''; });
+}
+function drawChk() {
+  const el = $('rd-chk'); if (!el) return;
+  const hm = t => new Date(t).toLocaleTimeString('ko-KR', {hour: '2-digit', minute: '2-digit', hour12: false});
+  el.innerHTML = '<b style="font-size:13px">오늘 넣을 서류</b>' + DOC_CHK.map(c => {
+    const v = CHK.v[c.k], ok = v && !v.none;
+    const t = ok ? `${v.n > 1 ? v.n + '건 · ' : ''}${hm(v.at)} ${esc((v.by || '').split('@')[0])}${v.kind && v.kind !== c.kind ? ` · <b style="color:var(--bad)">${esc(v.kind)}로 저장됨</b>` : ''}` : v ? '오늘 없음' : c.daily ? '아직 안 넣음' : '있을 때만';
+    const tip = ok ? `마지막: ${v.title || ''}` : v ? '다시 누르면 체크를 풀어요' : c.calc ? `[출고 계산하기] → [반영하기] 하면 저절로 체크돼요 ('바뀐 게 없어요'도 체크). 오늘 없으면 눌러서 '오늘 없음'으로 표시` : `${c.kind} 탭에 넣고 저장하면 저절로 체크돼요. 오늘 안 들어오면 눌러서 '오늘 없음'으로 표시`;
+    return `<button class="pill ${ok || v ? 'good' : c.daily ? 'warn' : ''}" data-chk="${c.k}" title="${esc(tip)}" style="cursor:pointer;border:0">${ok || v ? '☑' : '☐'} ${esc(c.label)} <span class="muted" style="font-weight:400">${t}</span></button>`;
+  }).join('');
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-chk]'); if (!b) return;
+  const c = DOC_CHK.find(x => x.k === b.dataset.chk), v = CHK.v[c.k], r = db.ref(`${PATH.chk}/${CHK.day || today()}/${c.k}`);
+  if (v && !v.none) { toast(`${c.label}: 저장해서 체크됐어요 (${v.title || ''})`); return; }   // 저장으로 된 체크는 손으로 안 풀어요
+  if (v) await r.remove(); else await r.set({none: true, at: Date.now(), by: S.user.email || ''});
+});
 let RDK = '입고';
 function rdMode(k) {
+  chkWatch();
   const box = $('recv-read');
   if (RDK !== k) { RDK = k; RD.docs = []; drawDocs(); }
   if (k === '출고') { $('out-read-slot').appendChild(box); box.classList.remove('hidden'); }
