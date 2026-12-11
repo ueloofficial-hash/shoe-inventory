@@ -1047,10 +1047,12 @@ function pasteBox() {
   $('cpaste-clr').onclick = () => { PST.txt = ''; PST.blocks = null; $('cpaste').value = ''; $('cpaste-prev').innerHTML = ''; };
   if (PST.blocks) pastePrev();
 }
+const pasteQ = s => nkey(s).replace(/['"`‘’“”]/g, '');   // 12/11 사용자: 상품명 따옴표 무시 (붙여넣기만)
 function pasteProd(t) {
   const L = S.inv.map((p, i) => [p, i]).filter(([p]) => p && !p.hidden);
   let m = L.filter(([p]) => nkey(p.name) === nkey(t));
   if (!m.length) { const nm = (S.cfg && S.cfg['보이는이름']) || {}; m = L.filter(([p]) => { const r = nm[nmKey(p.name)]; return r && r.l && nkey(r.l) === nkey(t); }); }
+  if (!m.length) { const nm = (S.cfg && S.cfg['보이는이름']) || {}; m = L.filter(([p]) => { const r = nm[nmKey(p.name)]; return pasteQ(p.name) === pasteQ(t) || (r && r.l && pasteQ(r.l) === pasteQ(t)); }); }   // 12/11 사용자: 따옴표 빼고 비교 ('0994' = "0994'")
   return m.length === 1 ? m[0][1] : (m.length > 1 ? -2 : -1);
 }
 function pasteColor(p, t) {
@@ -1063,10 +1065,10 @@ function pasteColor(p, t) {
 }
 // 12/10 사용자: 상품명+색상을 붙여 쓴 줄 ('뉴오픈블랙') → 앞이 상품명(또는 보이는 이름), 남은 글자가 그 상품의 색상과 맞을 때만. 가장 긴 상품명 하나로 정해질 때만 읽음
 function pasteGlued(ln) {
-  const t = compact(ln), nm = (S.cfg && S.cfg['보이는이름']) || {}; let best = [], bl = 0;
+  const t = pasteQ(compact(ln)), nm = (S.cfg && S.cfg['보이는이름']) || {}; let best = [], bl = 0;
   S.inv.forEach((p, pi) => {
     if (!p || p.hidden) return;
-    const r = nm[nmKey(p.name)], names = [p.name, r && r.l].filter(Boolean).map(compact);
+    const r = nm[nmKey(p.name)], names = [p.name, r && r.l].filter(Boolean).map(x => pasteQ(compact(x)));
     for (const n of names) {
       if (!n || n.length <= bl - 1 || !t.startsWith(n) || t.length === n.length) continue;
       const col = pasteColor(p, t.slice(n.length)); if (!col) continue;
@@ -1078,7 +1080,7 @@ function pasteGlued(ln) {
 }
 function pasteParse(txt) {
   const lines = String(txt || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean), B = []; let memo = '', cur = null;
-  const isNum = s => /\d/.test(s) && /^[\d\s\/,.]+$/.test(s);
+  const isNum = s => /\d/.test(s) && /^[\d\s\/,.]+$/.test(s.replace(/(^|[\s\/,])-(?=\d)/g, '$1'));   // 12/11 사용자: 띄어 쓴 -1 은 마이너스 재고로 받음 ('10-0-6' 처럼 붙은 건 안 받음)
   for (const ln of lines) {
     if (isNum(ln)) {
       if (!cur) { B.push({line: ln, err: '위에 상품·색상 줄이 없어요 → 안 넣어요', pop: 1}); continue; }
@@ -1110,7 +1112,7 @@ function pasteParse(txt) {
     if (seen.has(k)) { b.err = '위에 같은 상품·색상이 또 있어요 → 두 번째는 안 넣어요'; b.pop = 1; continue; } seen.add(k);
     const c = p.colors.find(x => x.color === col), zs = (c.sizes || []).slice().sort((a, b2) => sizeRank(a.size) - sizeRank(b2.size));
     b.sizes = zs.map(z => ({size: String(z.size), cur: Number(z.stock) || 0}));
-    if (b.nums.some(x => !/^\d+$/.test(x))) { b.err = `숫자가 아닌 게 있어요: ${b.nums.filter(x => !/^\d+$/.test(x)).join(' ')} → 안 넣어요`; b.pop = 1; continue; }
+    if (b.nums.some(x => !/^-?\d+$/.test(x))) { b.err = `숫자가 아닌 게 있어요: ${b.nums.filter(x => !/^-?\d+$/.test(x)).join(' ')} → 안 넣어요`; b.pop = 1; continue; }
     if (b.nums.length !== zs.length) { b.err = `숫자 ${b.nums.length}개 ≠ 사이즈 ${zs.length}칸 (${zs.map(z => z.size).join(' ')}) → 안 넣어요`; b.pop = 1; continue; }
     b.sizes.forEach((z, i) => { z.n = +b.nums[i]; });
   }
