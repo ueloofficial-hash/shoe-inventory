@@ -1837,7 +1837,8 @@ function classify(rows) {
   return rows.map(r0 => {
     const r = Object.assign({}, r0); r.st = 'ok'; r.msg = ''; r.cur = null;
     if (!r.name || !r.size || !(r.qty > 0)) { r.st = 'err'; r.msg = '상품·사이즈·수량 중 빈 것'; return r; }
-    const pi = findProd(r.name);
+    let pi = findProd(r.name);
+    if (pi < 0) { const q = pasteProd(r.name); if (q >= 0) { pi = q; r.name0 = r.name; } }   // 12/11 사용자: 보이는 이름(502 → F502)·따옴표 빼고도 찾음 (딱 하나일 때만)
     if (pi < 0) { r.st = 'newp'; r.msg = '회사 상품에 없는 이름'; }
     else {
       const p = S.inv[pi]; r.name = norm(p.name);
@@ -2177,7 +2178,7 @@ function drawDocs() {
         ${d.skipped.length ? `<div class="muted" style="font-size:12.5px">숫자를 못 찾은 줄: ${d.skipped.map(esc).join(' / ')}</div>` : ''}
         ${nz.length ? `<div class="box" style="margin:8px 0"><b>V6 에 없는 칸 ${nz.length}줄은 안 넣어요</b> (넣을 수량 0): ${nz.map(r => esc(`${r.name} ${r.color} ${r.size}`)).join(', ')}<br><span class="muted">잘못 적은 줄이면 그대로 두세요. 정말 새 칸이면 그 줄의 넣을 수량을 적거나</span> <button class="btn sm" data-rdnew="${di}">새 칸도 서류 수량대로 넣기</button></div>` : ''}
         ${(() => { const L = autoSoList(use); return L.length ? `<div class="okbox">입고로 저장하면 품절 표시 <b>${L.length}칸</b>이 풀려요: ${L.map(x => esc(`${x.p} ${x.c} ${x.s}`)).join(', ')}</div>` : ''; })()}
-        ${newp.length ? `<div class="box" style="margin:8px 0"><b>회사 상품에 없는 이름 ${newp.length}개</b> — 있는 상품이면 위 <b>🏷️ 이름 가르치기</b>에서 고르세요. 정말 새 상품일 때만 여기서 탭을 고르세요. 안 고르면 그 줄은 빼요.${newp.map(n => `<div class="row" style="margin-top:6px"><b style="min-width:120px">${esc(n)}</b><select data-rdnp="${di}|${esc(n)}"><option value="">(안 넣음)</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select></div>`).join('')}</div>` : ''}
+        ${newp.length ? `<div class="box" style="margin:8px 0"><b>회사 상품에 없는 이름 ${newp.length}개</b> — 있는 상품이면 <b>'있는 상품으로'</b>에서 고르세요 (이 서류에만 적용). 정말 새 상품일 때만 탭을 고르세요. 둘 다 안 고르면 그 줄은 빼요.${newp.map(n => `<div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px"><b style="min-width:120px">${esc(n)}</b><select data-rdmap="${di}|${esc(n)}"><option value="">있는 상품으로…</option>${S.inv.filter(p => p && !p.hidden).map(p => [norm(p.name), dname(p)]).sort((a, b) => a[1].localeCompare(b[1], 'ko', {numeric: true})).map(([rn, dn]) => `<option value="${esc(rn)}">${esc(dn)}${dn !== rn ? ` (${esc(rn)})` : ''}</option>`).join('')}</select><span class="muted">또는 새 상품 탭</span><select data-rdnp="${di}|${esc(n)}"><option value="">(안 넣음)</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select><span data-rdnpw="${di}|${esc(n)}" style="color:var(--bad);font-size:12.5px"></span></div>`).join('')}</div>` : ''}
         ${(d.notes || []).map(t => `<div class="box" style="margin:6px 0;font-size:12.5px">📦 ${esc(t)}</div>`).join('')}
         ${nmLearnHtml(d, di)}
         <div class="row" style="margin:6px 0"><input type="hidden" data-rdkind="${di}" value="${RDK}">${RDK === '출고' ? '<span class="pill bad">🚚 출고 — 재고에서 빼요</span>' : '<span class="pill good">📦 입고 — 재고에 더해요</span>'}
@@ -2187,7 +2188,8 @@ function drawDocs() {
       <div class="tbox"><table class="t"><tr><th>상품</th><th>색상</th><th>사이즈</th><th style="text-align:right">서류 수량</th><th style="text-align:right">넣을 수량</th><th style="text-align:right">지금 재고</th><th>상태</th></tr>
       ${d.rows.map((r, ri) => { const off = r.st === 'err' || r.st === 'dup', g = r.name + '|' + r.color, first = !off && d.rows.findIndex(x => x.st !== 'err' && x.st !== 'dup' && x.name + '|' + x.color === g) === ri;
         const many = first && d.rows.filter(x => x.st !== 'err' && x.st !== 'dup' && x.name + '|' + x.color === g).length > 1;   // 12/11 사용자: 줄마다 '안 옴' (그 줄만) + 같은 색상 여러 줄이면 첫 줄에 '전부 안 옴'
-        return `<tr${r.qty !== r.qty0 ? ' style="background:var(--warn-bg,#fff7e0)"' : ''}><td><b>${esc(r.name)}</b>${off ? '' : ` <button class="btn sm" data-rdzero1="${di}|${ri}" title="이 줄만 0 (다시 누르면 서류 수량)">안 옴</button>`}${many ? ` <button class="btn sm" data-rdzero="${di}|${esc(g)}" title="이 상품·색상 전부 0">전부 안 옴</button>` : ''}</td><td>${esc(r.color)}</td><td>${esc(r.size)}</td><td class="num">${fmt(r.qty0)}</td>
+        const shown = r.st === 'newp' ? r.name : (i => i >= 0 ? dname(S.inv[i]) : r.name)(findProd(r.name));   // 12/11 사용자: 표에는 고친 이름 (저장은 진짜 이름)
+        return `<tr${r.qty !== r.qty0 ? ' style="background:var(--warn-bg,#fff7e0)"' : ''}><td><b>${esc(shown)}</b>${off ? '' : ` <button class="btn sm" data-rdzero1="${di}|${ri}" title="이 줄만 0 (다시 누르면 서류 수량)">안 옴</button>`}${many ? ` <button class="btn sm" data-rdzero="${di}|${esc(g)}" title="이 상품·색상 전부 0">전부 안 옴</button>` : ''}</td><td>${esc(r.color)}</td><td>${esc(r.size)}</td><td class="num">${fmt(r.qty0)}</td>
         <td class="num">${off ? '' : `<input class="inp" type="number" min="0" step="1" inputmode="numeric" data-rdq="${di}|${ri}" value="${r.qty}" style="width:72px;text-align:right">`}</td><td class="num">${r.cur === null ? '' : fmt(r.cur)}</td><td>${label[r.st]} <span class="muted">${esc(r.msg)}</span></td></tr>`; }).join('') || '<tr><td colspan="7" class="muted">읽은 칸이 없어요</td></tr>'}
       </table></div>
       <div class="sticky-act"><span class="muted">${d.warns.length ? '<b style="color:var(--bad)">경고를 확인하고 저장하세요</b>' : '확인하고 저장하세요'}</span><span style="margin-left:auto"></span><button class="btn" data-rddel="${di}" title="재고는 안 바뀌어요">안 넣고 지우기</button> <button class="btn pri" data-rdsave="${di}" ${use.length ? '' : 'disabled'}>저장</button></div></div>`;
@@ -2234,6 +2236,17 @@ document.addEventListener('click', e => {
   const back = rs.every(r => !r.qty);                          // 다시 누르면 서류 수량으로 되돌림
   rs.forEach(r => { r.qty = back ? r.qty0 : 0; });
   drawDocs();
+});
+document.addEventListener('change', e => {   // 12/11 사용자: 없는 이름 → '있는 상품으로' 고르면 그 줄들을 그 상품으로 바로 다시 읽음 (이 서류만, 기억 안 함)
+  const m = e.target.closest('select[data-rdmap]');
+  if (m && m.value) {
+    const [di, ...ns] = m.dataset.rdmap.split('|'), n = ns.join('|'), d = RD.docs[+di]; if (!d) return;
+    d.rows.forEach(r => { if (r.st === 'newp' && r.name === n) { r.name0 = n; r.name = m.value; if (r.qty0 !== undefined) { r.qty = r.qty0; delete r.qty0; delete r.newZero; } } });
+    d.rows = classify(d.rows); d.fp = docFp(d); drawDocs(); toast(`${n} → ${m.value} 로 읽었어요 (이 서류만)`); return;
+  }
+  const s = e.target.closest('select[data-rdnp]'); if (!s) return;   // 12/11 사용자: 새 상품 탭을 고르면 무슨 일이 생기는지 바로 보여 줌
+  const n = s.dataset.rdnp.split('|').slice(1).join('|'), w = [...document.querySelectorAll('[data-rdnpw]')].find(x => x.dataset.rdnpw === s.dataset.rdnp);
+  if (w) w.textContent = s.value ? (RDK === '출고' ? '⚠ 출고 서류라 새 상품은 안 만들어요 (이 줄은 빠져요)' : `⚠ 저장하면 새 상품 '${n}'을(를) '${s.value}' 탭에 새로 만들어요. 있는 상품이면 왼쪽에서 고르세요.`) : '';
 });
 document.addEventListener('click', e => {   // 12/11 사용자: 줄마다 '안 옴' → 그 줄만 0, 다시 누르면 서류 수량
   const z = e.target.closest('[data-rdzero1]'); if (!z) return;
