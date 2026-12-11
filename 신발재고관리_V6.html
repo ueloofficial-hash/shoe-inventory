@@ -2515,10 +2515,7 @@ async function oxCalc(date, buf, name, say) {   // 이 엑셀 하나만 출고�
   await oxToolsPut(py);
   py.FS.writeFile(`${OC.W}/★재고연동/재고데이터_백업_V6.json`, '{"products": []}');
   py.FS.mkdirTree('/w/x'); const path = `/w/x/${date} ${name}`; py.FS.writeFile(path, new Uint8Array(buf));
-  say && say('재고 시트 읽는 중… (10~20초)');
-  const urls = JSON.parse(py.globals.get('oc_urls')());
-  const got = await Promise.all(urls.map(async u => { const r = await fetch(u, {cache: 'no-store'}); if (!r.ok) throw new Error(`재고 시트를 못 읽었어요 (${r.status})`); return [u, new Uint8Array(await r.arrayBuffer())]; }));
-  const put = py.globals.get('oc_sheet'); got.forEach(([u, b]) => put(u, b)); put.destroy();
+  // 12/11 사용자: 구글 시트는 안 읽음 (V6 칸만으로 계산)
   say && say('계산 중…');
   const base = JSON.parse(JSON.stringify(S.inv || [])).filter(Boolean);
   return JSON.parse(py.globals.get('oc_extra')(date, JSON.stringify({products: base}), path, ('추가엑셀:' + name.replace(/\.xlsx$/i, '')).slice(0, 39)));
@@ -2604,12 +2601,17 @@ async function outShow() {
   if (!diffs.length && !stop && ymd2(day) === r.date) outChk(day, r, ' · 이미 다 반영됨', true);   // 12/10: 바뀐 게 없어요 = 다 반영됨 → 체크 (이미 있으면 그대로)
   // 12/9 사용자: '안 나감' 칸 (송장은 뽑혔는데 물건이 안 나감 → 그만큼 덜 뺌, 그 날짜만)
   const T = outT(r), ks = new Set(diffs.map(d => d.k)); Object.keys(f).forEach(k => ks.add(k)); if (OUT.all) Object.keys(T).forEach(k => ks.add(k));
-  OUT.rows = [...ks].sort((x, y) => x.localeCompare(y, 'ko', {numeric: true})).map(k => { const x = T[k] || m[k] || f[k], raw = T[k] ? T[k].q : 0, fq = f[k] ? f[k].q : 0;
+  // 12/11 사용자: 상품명은 고친 이름(보이는 이름)으로, 색상은 블랙 먼저 → V6 색상 순서, 사이즈는 230 → 235 → 240 오름차순
+  const oDn = n => { const i = findProd(n); return i >= 0 ? dname(S.inv[i]) : norm(n); };
+  const oCr = (n, c) => { if (/^(블랙|black)$/.test(compact(c))) return -1; const i = findProd(n), j = i >= 0 ? (S.inv[i].colors || []).findIndex(x => norm(x.color) === norm(c)) : -1; return j < 0 ? 999 : j; };
+  const oSort = (x, y) => { const [pa, ca, sa] = x.split('|'), [pb, cb, sb] = y.split('|');
+    return oDn(pa).localeCompare(oDn(pb), 'ko', {numeric: true}) || oCr(pa, ca) - oCr(pb, cb) || ca.localeCompare(cb, 'ko') || sizeRank(sa) - sizeRank(sb) || sa.localeCompare(sb); };
+  OUT.rows = [...ks].sort(oSort).map(k => { const x = T[k] || m[k] || f[k], raw = T[k] ? T[k].q : 0, fq = f[k] ? f[k].q : 0;
     return {k, id: f[k] ? f[k].id : null, p: x.p, c: x.c, s: x.s, raw, f: fq, t: Math.max(0, raw - fq), a: m[k] ? m[k].q : 0}; });
   const fTot = OUT.rows.reduce((s, d) => s + Math.min(d.f, d.raw), 0);
   const rows = OUT.rows.map((d, i) => { const now = stockOf(d.p, d.c, d.s); const ch = -(d.t - d.a); const aft = now === null ? ch : now + ch;
     const fc = `<button class="btn" data-ofi="${i}" data-ofd="-1" style="padding:0 9px"${d.f ? '' : ' disabled'}>−</button> <b style="display:inline-block;min-width:16px;text-align:center${d.f ? ';color:var(--bad,#c00)' : ''}">${fmt(d.f)}</b> <button class="btn" data-ofi="${i}" data-ofd="1" style="padding:0 9px"${d.f < d.raw ? '' : ' disabled'}>+</button>${d.f > d.raw ? ' <span class="pill warn">주문이 줄었어요 · 취소와 겹치는지 확인</span>' : ''}`;
-    return `<tr${aft < 0 ? ' style="background:#d9f7be;color:#1f3d0c"' : ''}><td><b>${esc(d.p)}</b></td><td>${esc(d.c)}</td><td>${esc(d.s)}</td><td class="num">${fmt(d.a)}</td><td class="num">${fmt(d.raw)}</td><td class="num" style="white-space:nowrap">${fc}</td><td class="num"><b>${ch > 0 ? '+' : ''}${fmt(ch)}</b></td><td class="num">${now === null ? '<span class="pill warn">칸 없음</span>' : fmt(now)}</td><td class="num">${fmt(aft)}</td></tr>`; }).join('');
+    return `<tr${aft < 0 ? ' style="background:#d9f7be;color:#1f3d0c"' : ''}><td><b>${esc(oDn(d.p))}</b></td><td>${esc(d.c)}</td><td>${esc(d.s)}</td><td class="num">${fmt(d.a)}</td><td class="num">${fmt(d.raw)}</td><td class="num" style="white-space:nowrap">${fc}</td><td class="num"><b>${ch > 0 ? '+' : ''}${fmt(ch)}</b></td><td class="num">${now === null ? '<span class="pill warn">칸 없음</span>' : fmt(now)}</td><td class="num">${fmt(aft)}</td></tr>`; }).join('');
   const warns = (r.warns || []).map(w => `<div class="warnbox">⚠ ${esc(w[1])} · ${esc(String(w[3]).slice(-70))} · ${esc(w[4])}개 — ${esc(w[5])}</div>`).join('');
   $('out-prev').innerHTML = `<div class="card">
     <div class="chead"><span class="pname">${esc(r.date)} 출고 (${esc(r.stage)}${r.stage === '1차' ? ' · 보내기 전' : ' · 보내기 뒤 확정'})</span><span class="muted">계산 ${esc(r.at)} · 주문 줄 ${fmt(r.lines)}</span>
@@ -2844,12 +2846,7 @@ async function ocCalc(date, body, dirs, say) {     // → V6서버 /api/chulgo �
   await ocLoad(py, dirs, date);
   const need = JSON.parse(py.globals.get('oc_need')(date));
   if (need.err) return {ok: false, err: need.err};
-  if (need.run) {
-    say && say('재고 시트 읽는 중… (10~20초)');
-    const urls = JSON.parse(py.globals.get('oc_urls')());
-    const got = await Promise.all(urls.map(async u => { const r = await fetch(u, {cache: 'no-store'}); if (!r.ok) throw new Error(`재고 시트를 못 읽었어요 (${r.status})`); return [u, new Uint8Array(await r.arrayBuffer())]; }));
-    const put = py.globals.get('oc_sheet'); got.forEach(([u, b]) => put(u, b)); put.destroy();
-  }
+  // 12/11 사용자: 구글 시트는 안 읽음 (V6 칸만으로 계산)
   say && say('계산 중… (30초~1분)');
   const r = JSON.parse(py.globals.get('oc_calc')(date, JSON.stringify(body), !!need.run));
   if (r.ok && r._changed && r._changed.length) {
@@ -2881,6 +2878,9 @@ def _fresh():
         sys.modules.pop(m, None)
     if str(BASE) not in sys.path:
         sys.path.insert(0, str(BASE))
+def _v6only():   # 12/11 사용자: "오로지 V6만" → 칸 맞출 때 구글 시트 칸을 더하지 않음 (출고차감.py 의 add_sheet_cells 를 이 계산에서만 끔, 파일은 그대로)
+    import 품명매핑_자동채우기 as A
+    A.add_sheet_cells = lambda products, offline: set()
 def oc_sheet(u, b):
     SHEET[u] = bytes(b.to_py())
 def oc_urls():
@@ -2958,6 +2958,7 @@ def oc_calc(date, body, run):
         try:
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                 import 출고차감 as C
+                _v6only()
                 C.GMARKET_FOLDER = Path('/w/gm')
                 _extra(C)
                 sys.argv = ["출고차감.py", date]
@@ -2994,6 +2995,7 @@ def oc_extra(date, body, path, tag):   # 12/9 사용자: 추가 엑셀 하나만
     try:
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             import 출고차감 as C
+            _v6only()
             rows = list(openpyxl.load_workbook(path, read_only=True, data_only=True).worksheets[0].iter_rows(values_only=True))
             h = [str(x or "").strip() for x in rows[0]] if rows else []
             i_p = next((h.index(x) for x in ("품목명", "상품명", "품명") if x in h), None)
