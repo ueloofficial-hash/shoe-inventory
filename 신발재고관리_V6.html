@@ -2186,7 +2186,8 @@ function drawDocs() {
       <div class="muted" style="padding:0 14px 6px;font-size:12.5px">실제로 온(나간) 수량이 서류와 다르면 <b>넣을 수량</b>을 고치세요. 안 온 상품은 <b>안 옴</b> → 0. 0인 줄은 저장 안 해요.</div>
       <div class="tbox"><table class="t"><tr><th>상품</th><th>색상</th><th>사이즈</th><th style="text-align:right">서류 수량</th><th style="text-align:right">넣을 수량</th><th style="text-align:right">지금 재고</th><th>상태</th></tr>
       ${d.rows.map((r, ri) => { const off = r.st === 'err' || r.st === 'dup', g = r.name + '|' + r.color, first = !off && d.rows.findIndex(x => x.st !== 'err' && x.st !== 'dup' && x.name + '|' + x.color === g) === ri;
-        return `<tr${r.qty !== r.qty0 ? ' style="background:var(--warn-bg,#fff7e0)"' : ''}><td><b>${esc(r.name)}</b>${first ? ` <button class="btn sm" data-rdzero="${di}|${esc(g)}" title="이 상품·색상 전부 0">안 옴</button>` : ''}</td><td>${esc(r.color)}</td><td>${esc(r.size)}</td><td class="num">${fmt(r.qty0)}</td>
+        const many = first && d.rows.filter(x => x.st !== 'err' && x.st !== 'dup' && x.name + '|' + x.color === g).length > 1;   // 12/11 사용자: 줄마다 '안 옴' (그 줄만) + 같은 색상 여러 줄이면 첫 줄에 '전부 안 옴'
+        return `<tr${r.qty !== r.qty0 ? ' style="background:var(--warn-bg,#fff7e0)"' : ''}><td><b>${esc(r.name)}</b>${off ? '' : ` <button class="btn sm" data-rdzero1="${di}|${ri}" title="이 줄만 0 (다시 누르면 서류 수량)">안 옴</button>`}${many ? ` <button class="btn sm" data-rdzero="${di}|${esc(g)}" title="이 상품·색상 전부 0">전부 안 옴</button>` : ''}</td><td>${esc(r.color)}</td><td>${esc(r.size)}</td><td class="num">${fmt(r.qty0)}</td>
         <td class="num">${off ? '' : `<input class="inp" type="number" min="0" step="1" inputmode="numeric" data-rdq="${di}|${ri}" value="${r.qty}" style="width:72px;text-align:right">`}</td><td class="num">${r.cur === null ? '' : fmt(r.cur)}</td><td>${label[r.st]} <span class="muted">${esc(r.msg)}</span></td></tr>`; }).join('') || '<tr><td colspan="7" class="muted">읽은 칸이 없어요</td></tr>'}
       </table></div>
       <div class="sticky-act"><span class="muted">${d.warns.length ? '<b style="color:var(--bad)">경고를 확인하고 저장하세요</b>' : '확인하고 저장하세요'}</span><span style="margin-left:auto"></span><button class="btn" data-rddel="${di}" title="재고는 안 바뀌어요">안 넣고 지우기</button> <button class="btn pri" data-rdsave="${di}" ${use.length ? '' : 'disabled'}>저장</button></div></div>`;
@@ -2232,6 +2233,12 @@ document.addEventListener('click', e => {
   const rs = d.rows.filter(r => r.st !== 'err' && r.st !== 'dup' && r.name + '|' + r.color === g);
   const back = rs.every(r => !r.qty);                          // 다시 누르면 서류 수량으로 되돌림
   rs.forEach(r => { r.qty = back ? r.qty0 : 0; });
+  drawDocs();
+});
+document.addEventListener('click', e => {   // 12/11 사용자: 줄마다 '안 옴' → 그 줄만 0, 다시 누르면 서류 수량
+  const z = e.target.closest('[data-rdzero1]'); if (!z) return;
+  const [di, ri] = z.dataset.rdzero1.split('|').map(Number), r = RD.docs[di] && RD.docs[di].rows[ri]; if (!r) return;
+  r.qty = r.qty ? 0 : r.qty0;
   drawDocs();
 });
 function docUse(di) {
