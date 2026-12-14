@@ -2153,7 +2153,18 @@ async function readGo() {
     else fps[d.fp] = d.title;
   });
   drawDocs();
+  const NG = RD.docs.flatMap(d => rdNeg(d));   // 12/14 사용자: 읽은 뒤 키엘노엘 칸이 마이너스 되면 경고 창
+  if (NG.length) confirmBox(`⚠ 빼면 마이너스 되는 칸 ${NG.length}개 — 확인해 주세요`, `<div class="warnbox" style="margin:0">${NG.map(x => esc(`${x.n} ${x.c} ${x.s}: 지금 ${fmt(x.cur)} − ${fmt(x.q)} = ${fmt(x.after)}`)).join('<br>')}</div><p class="muted" style="margin-top:8px">키엘노엘 탭만 봐요. 저장은 막지 않아요. 틀린 줄이면 '넣을 수량'을 고치세요.</p>`, '확인');
 }
+// 12/14 사용자: 출고 서류에서 키엘노엘 탭 칸이 빼고 나면 마이너스 → 글자로 경고 (결과가 마이너스면 전부, 저장은 안 막음)
+function rdNeg(d) {
+  if (RDK !== '출고' || !d || !d.rows) return [];
+  const sum = {};
+  d.rows.filter(r => r.st === 'ok' && r.qty > 0).forEach(r => { const k = r.name + '|' + r.color + '|' + r.size; (sum[k] = sum[k] || {r, q: 0}).q += r.qty; });
+  return Object.values(sum).map(({r, q}) => ({r, q, i: findProd(r.name)})).filter(({r, q, i}) => i >= 0 && S.inv[i].cat === '키엘노엘' && r.cur - q < 0)
+    .map(({r, q, i}) => ({n: dname(S.inv[i]), c: r.color, s: r.size, cur: r.cur, q, after: r.cur - q}));
+}
+function rdNegHtml(d) { const L = rdNeg(d); return L.length ? `<div class="warnbox">⚠ 빼면 마이너스 되는 키엘노엘 칸 ${L.length}개<br>${L.map(x => esc(`${x.n} ${x.c} ${x.s}: 지금 ${fmt(x.cur)} − ${fmt(x.q)} = ${fmt(x.after)}`)).join('<br>')}</div>` : ''; }
 function drawDocs() {
   const ready = RD.docs.filter(d => !d.warns.length && d.rows.some(r => r.st !== 'err' && r.st !== 'dup' && r.st !== 'newp'));
   const all = $('rd-all');
@@ -2175,6 +2186,7 @@ function drawDocs() {
       ${d.memo ? `<div class="pad muted" style="padding-bottom:0;font-size:12.5px">메모: ${esc(d.memo)}</div>` : ''}
       <div class="pad" style="padding-bottom:4px">
         ${d.warns.length ? d.warns.map(w => `<div class="warnbox">⚠ ${esc(w)}</div>`).join('') : (/^(사진|PDF|엑셀)/.test(d.source) && use.length ? '<div class="okbox">✓ 서류에 적힌 합계와 맞아요</div>' : '')}
+        <div data-rdneg="${di}">${rdNegHtml(d)}</div>
         ${d.skipped.length ? `<div class="muted" style="font-size:12.5px">숫자를 못 찾은 줄: ${d.skipped.map(esc).join(' / ')}</div>` : ''}
         ${nz.length ? `<div class="box" style="margin:8px 0"><b>V6 에 없는 칸 ${nz.length}줄은 안 넣어요</b> (넣을 수량 0): ${nz.map(r => esc(`${r.name} ${r.color} ${r.size}`)).join(', ')}<br><span class="muted">잘못 적은 줄이면 그대로 두세요. 정말 새 칸이면 그 줄의 넣을 수량을 적거나</span> <button class="btn sm" data-rdnew="${di}">새 칸도 서류 수량대로 넣기</button></div>` : ''}
         ${(() => { const L = autoSoList(use); return L.length ? `<div class="okbox">입고로 저장하면 품절 표시 <b>${L.length}칸</b>이 풀려요: ${L.map(x => esc(`${x.p} ${x.c} ${x.s}`)).join(', ')}</div>` : ''; })()}
@@ -2215,6 +2227,7 @@ document.addEventListener('input', e => {
   const v = parseInt(q.value, 10); d.rows[ri].qty = isNaN(v) || v < 0 ? 0 : v;
   const tr = q.closest('tr'); if (tr) tr.style.background = d.rows[ri].qty !== d.rows[ri].qty0 ? 'var(--warn-bg,#fff7e0)' : '';
   const st = document.querySelector(`[data-rdstat="${di}"]`); if (st) st.innerHTML = rdStat(d);
+  const ng = document.querySelector(`[data-rdneg="${di}"]`); if (ng) ng.innerHTML = rdNegHtml(d);   // 12/14: 넣을 수량 고치면 마이너스 목록도 다시
   const sv = document.querySelector(`[data-rdsave="${di}"]`); if (sv) sv.disabled = !d.rows.some(r => r.st !== 'err' && r.st !== 'dup' && r.qty > 0);
 });
 document.addEventListener('click', e => {   // 12/9 사용자: 저장 전에 읽은 결과 지우기 (재고·기록은 안 바뀜)
