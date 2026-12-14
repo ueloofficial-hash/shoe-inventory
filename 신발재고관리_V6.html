@@ -1964,15 +1964,29 @@ async function nmTeach(k, n, data) {
   });
   drawDocs();
 }
+// 12/14 사용자: 상품 고르기 칸에 찾기 — 고친 이름·진짜 이름·탭 이름으로 좁힘, 하나만 남으면 골라 둠 (기억하기는 직접)
+const PQ_IN = '<input class="inp" data-pq placeholder="🔍 찾기 (예: 801)" style="width:150px">';
+function pqOpts() {
+  return S.inv.filter(p => p && !p.hidden).map(p => [norm(p.name), dname(p), p.cat || '']).sort((a, b) => a[1].localeCompare(b[1], 'ko', {numeric: true}))
+    .map(([rn, dn, cat]) => `<option value="${esc(rn)}" data-s="${esc(pasteQ(compact(rn + dn + cat)))}">${esc(dn)}${dn !== rn ? ` (${esc(rn)})` : ''}${cat ? ` · ${esc(cat)}` : ''}</option>`).join('');
+}
+document.addEventListener('input', e => {
+  const q = e.target.closest('[data-pq]'); if (!q) return;
+  const sel = q.nextElementSibling; if (!sel || sel.tagName !== 'SELECT') return;
+  const t = pasteQ(compact(q.value || '')), vis = [];
+  [...sel.options].forEach(o => { const fixed = !o.dataset.s; o.hidden = !fixed && !!t && !o.dataset.s.includes(t); if (!fixed && !o.hidden) vis.push(o); });
+  if (t && vis.length === 1 && sel.dataset.nmv !== undefined) sel.value = vis[0].value;   // 가르치기만 골라 둠 ('있는 상품으로'는 바로 바뀌니까 직접 고름)
+  else if (sel.selectedOptions[0] && sel.selectedOptions[0].hidden) sel.value = '';
+});
 function nmLearnHtml(d, di) {
   if (!d.learn || !d.learn.length) return '';
   const grp = new Map();
   d.learn.forEach(r => { const g = r.need === 'p' ? 'p|' + r.base : r.need === 'c' ? 'c|' + r.base + '|' + r.cw : 's|' + r.line; if (!grp.has(g)) grp.set(g, Object.assign({n: 0, q: 0, ex: r.line}, r)); const o = grp.get(g); o.n++; o.q += r.qty; });
-  const prodOpts = `<option value="">상품 고르기…</option><option value="제외">— 창고 상품 아님 (안 뺌) —</option>` + S.inv.filter(p => !p.hidden).map(p => norm(p.name)).sort((a, b) => a.localeCompare(b, 'ko', {numeric: true})).map(n => `<option>${esc(n)}</option>`).join('');
+  const prodOpts = `<option value="">상품 고르기…</option><option value="제외">— 창고 상품 아님 (안 뺌) —</option>` + pqOpts();   // 12/14 사용자: 고친 이름으로 보이고 찾기 칸으로 좁힘
   const colOf = p => { const pi = findProd(p); return pi < 0 ? [] : (S.inv[pi].colors || []); };
   const rows = [...grp.entries()].map(([g, o]) => {
     let ctl = '';
-    if (o.need === 'p') ctl = `<select data-nmv="${esc(g)}">${prodOpts}</select>`;
+    if (o.need === 'p') ctl = `${PQ_IN}<select data-nmv="${esc(g)}">${prodOpts}</select>`;
     else if (o.need === 'c') ctl = `<span class="muted">${esc(o.p)}</span> <select data-nmv="${esc(g)}"><option value="">색상 고르기…</option>${colOf(o.p).map(c => `<option>${esc(c.color)}</option>`).join('')}</select>`;
     else ctl = `<span class="muted">${esc(o.p)} ${esc(o.c)}</span> <select data-nmv="${esc(g)}"><option value="">사이즈 고르기…</option>${((colOf(o.p).find(c => norm(c.color) === norm(o.c)) || {}).sizes || []).map(z => `<option>${esc(z.size)}</option>`).join('')}</select>`;
     const what = o.need === 'p' ? `<b>${esc(o.base)}</b> <span class="muted">(${o.n}줄 ${fmt(o.q)}켤레${o.opt ? `, 예: ${esc(o.opt)}` : ''})</span>` : o.need === 'c' ? `<b>${esc(o.base)}</b> / 색상 "<b>${esc(o.cw || o.opt)}</b>" <span class="muted">(${o.n}줄 ${fmt(o.q)}켤레)</span>` : `<b>${esc(o.line)}</b> <span class="muted">사이즈를 못 찾음</span>`;
@@ -2190,7 +2204,7 @@ function drawDocs() {
         ${d.skipped.length ? `<div class="muted" style="font-size:12.5px">숫자를 못 찾은 줄: ${d.skipped.map(esc).join(' / ')}</div>` : ''}
         ${nz.length ? `<div class="box" style="margin:8px 0"><b>V6 에 없는 칸 ${nz.length}줄은 안 넣어요</b> (넣을 수량 0): ${nz.map(r => esc(`${r.name} ${r.color} ${r.size}`)).join(', ')}<br><span class="muted">잘못 적은 줄이면 그대로 두세요. 정말 새 칸이면 그 줄의 넣을 수량을 적거나</span> <button class="btn sm" data-rdnew="${di}">새 칸도 서류 수량대로 넣기</button></div>` : ''}
         ${(() => { const L = autoSoList(use); return L.length ? `<div class="okbox">입고로 저장하면 품절 표시 <b>${L.length}칸</b>이 풀려요: ${L.map(x => esc(`${x.p} ${x.c} ${x.s}`)).join(', ')}</div>` : ''; })()}
-        ${newp.length ? `<div class="box" style="margin:8px 0"><b>회사 상품에 없는 이름 ${newp.length}개</b> — 있는 상품이면 <b>'있는 상품으로'</b>에서 고르세요 (이 서류에만 적용). 정말 새 상품일 때만 탭을 고르세요. 둘 다 안 고르면 그 줄은 빼요.${newp.map(n => `<div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px"><b style="min-width:120px">${esc(n)}</b><select data-rdmap="${di}|${esc(n)}"><option value="">있는 상품으로…</option>${S.inv.filter(p => p && !p.hidden).map(p => [norm(p.name), dname(p)]).sort((a, b) => a[1].localeCompare(b[1], 'ko', {numeric: true})).map(([rn, dn]) => `<option value="${esc(rn)}">${esc(dn)}${dn !== rn ? ` (${esc(rn)})` : ''}</option>`).join('')}</select><span class="muted">또는 새 상품 탭</span><select data-rdnp="${di}|${esc(n)}"><option value="">(안 넣음)</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select><span data-rdnpw="${di}|${esc(n)}" style="color:var(--bad);font-size:12.5px"></span></div>`).join('')}</div>` : ''}
+        ${newp.length ? `<div class="box" style="margin:8px 0"><b>회사 상품에 없는 이름 ${newp.length}개</b> — 있는 상품이면 <b>'있는 상품으로'</b>에서 고르세요 (이 서류에만 적용). 정말 새 상품일 때만 탭을 고르세요. 둘 다 안 고르면 그 줄은 빼요.${newp.map(n => `<div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px"><b style="min-width:120px">${esc(n)}</b>${PQ_IN}<select data-rdmap="${di}|${esc(n)}"><option value="">있는 상품으로…</option>${pqOpts()}</select><span class="muted">또는 새 상품 탭</span><select data-rdnp="${di}|${esc(n)}"><option value="">(안 넣음)</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select><span data-rdnpw="${di}|${esc(n)}" style="color:var(--bad);font-size:12.5px"></span></div>`).join('')}</div>` : ''}
         ${(d.notes || []).map(t => `<div class="box" style="margin:6px 0;font-size:12.5px">📦 ${esc(t)}</div>`).join('')}
         ${nmLearnHtml(d, di)}
         <div class="row" style="margin:6px 0"><input type="hidden" data-rdkind="${di}" value="${RDK}">${RDK === '출고' ? '<span class="pill bad">🚚 출고 — 재고에서 빼요</span>' : '<span class="pill good">📦 입고 — 재고에 더해요</span>'}
