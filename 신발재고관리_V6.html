@@ -3027,7 +3027,8 @@ def oc_calc(date, body, run):
     changed = [p for p, t in after.items() if before.get(p) != t]
     return json.dumps({"ok": True, "date": date, "stage": stage, "ran": ran, "file": f.name,
             "at": datetime.fromtimestamp(f.stat().st_mtime).strftime("%H:%M:%S"),
-            "cells": cells, "total": sum(c[3] for c in cells), "warns": warns, "noResult": no_res,
+            "cells": cells, "total": sum(c[3] for c in cells), "noResult": no_res,
+            "warns": warns + [[r[0], r[1], r[2], r[3], r[7], "제외: " + r[9]] for r in rows if len(r) > 9 and r[8] == "제외"],   # 12/15 사용자: 제외(S-·A- 외부 주문)도 빨간 줄로 → 읽었는지 보이게
             "excluded": summ.get("제외 수량 (스타포스 등)", 0), "cancelled": summ.get("취소 수량 (미송 파일 [취소], 차감 안 함)", 0),
             "pending": summ.get("미송 수량 (다음 영업일에 나감, 오늘 안 뺌)", 0), "lines": len(rows), "log": log[-1500:],
             "second": sum(int(x) for x in re.findall(r"\d+", str(next((v for k, v in summ.items() if k.startswith("2차 수집")), "")))),   # 12/10 사용자: 2차 수집 줄 수 (센 줄 + 등록용에 이미 있어 안 센 줄) → '2차 주문' 체크
@@ -3073,6 +3074,8 @@ def oc_extra(date, body, path, tag):   # 12/9 사용자: 추가 엑셀 하나만
     summ = {str(r[0]): r[1] for r in wb["요약"].iter_rows(values_only=True) if r and r[0]}
     warns = [[str(v or "") for v in r] for r in list(wb["⚠ 경고"].iter_rows(values_only=True))[1:] if r and r[0] is not None]
     cells = [k.split("|") + [v] for k, v in rec.items() if v]
+    warns += [[str(r[0]), str(r[1] or ""), str(r[2] or ""), str(r[3] or ""), str(r[7] or ""), "제외: " + str(r[9] or "")]   # 12/15 사용자: 제외 줄도 빨간 줄로
+              for r in list(wb["주문별 확인"].iter_rows(values_only=True))[1:] if r and r[0] is not None and len(r) > 9 and str(r[8]) == "제외"]
     return json.dumps({"ok": True, "cells": cells, "total": sum(c[3] for c in cells), "warns": warns, "lines": len(out),
             "noResult": summ.get("★ 결과가 하나도 없는 주문 줄 (0이어야 누락 없음)", 0), "excluded": summ.get("제외 수량 (스타포스 등)", 0),
             "log": buf.getvalue()[-1500:]}, ensure_ascii=False, default=str)
