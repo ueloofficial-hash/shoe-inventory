@@ -2658,9 +2658,15 @@ async function outShow() {
   OUT.rows = [...ks].sort(oSort).map(k => { const x = T[k] || m[k] || f[k], raw = T[k] ? T[k].q : 0, fq = f[k] ? f[k].q : 0;
     return {k, id: f[k] ? f[k].id : null, p: x.p, c: x.c, s: x.s, raw, f: fq, t: Math.max(0, raw - fq), a: m[k] ? m[k].q : 0}; });
   const fTot = OUT.rows.reduce((s, d) => s + Math.min(d.f, d.raw), 0);
+  // 12/15 사용자: 반영 뒤 창고 재고가 0 이하인 칸 → [품절] 버튼 (누르면 그 칸 품절 표시, 재고 숫자는 안 바뀜)
+  const oSo = (d, now, aft, i) => { const pi = findProd(d.p), so = pi >= 0 && S.so[key(S.inv[pi].name, d.c, d.s)];
+    return so ? `<span class="pill bad">${esc(so.kind || '품절')}</span>` : (now !== null && aft <= 0 ? `<button class="btn sm" data-oso="${i}">품절</button>` : ''); };
+  // 12/15 사용자: 예전 미송이 오늘 나간 걸로 빠지는 칸 → 상품명 옆에 '미송(12/9)에서 넘어옴' (미송 파일이 틀리면 잘못 빠짐 → 확인)
+  const MS = {}; (r.misong || []).forEach(([p, c, s, q, w]) => { const k = key(p, c, s), m = /(\d\d)\.(\d\d)\.(\d\d)/.exec(w || ''); (MS[k] = MS[k] || []).push(`${m ? `${+m[2]}/${+m[3]}` : ''} ${q}개`); });
+  const oMs = d => MS[d.k] ? ` <span class="pill warn" title="예전 미송 주문이 미송 파일에서 없어져서 오늘 나간 걸로 빼요. 실제로 우리 창고에서 나갔는지 확인하세요. 안 나갔으면 '안 나감' [+]">미송에서 넘어옴 ${esc(MS[d.k].join(', '))}</span>` : '';
   const rows = OUT.rows.map((d, i) => { const now = stockOf(d.p, d.c, d.s); const ch = -(d.t - d.a); const aft = now === null ? ch : now + ch;
     const fc = `<button class="btn" data-ofi="${i}" data-ofd="-1" style="padding:0 9px"${d.f ? '' : ' disabled'}>−</button> <b style="display:inline-block;min-width:16px;text-align:center${d.f ? ';color:var(--bad,#c00)' : ''}">${fmt(d.f)}</b> <button class="btn" data-ofi="${i}" data-ofd="1" style="padding:0 9px"${d.f < d.raw ? '' : ' disabled'}>+</button>${d.f > d.raw ? ' <span class="pill warn">주문이 줄었어요 · 취소와 겹치는지 확인</span>' : ''}`;
-    return `<tr${aft < 0 ? ' style="background:#d9f7be;color:#1f3d0c"' : ''}><td><b>${esc(oDn(d.p))}</b></td><td>${esc(d.c)}</td><td>${esc(d.s)}</td><td class="num">${fmt(d.a)}</td><td class="num">${fmt(d.raw)}</td><td class="num" style="white-space:nowrap">${fc}</td><td class="num"><b>${ch > 0 ? '+' : ''}${fmt(ch)}</b></td><td class="num">${now === null ? '<span class="pill warn">칸 없음</span>' : fmt(now)}</td><td class="num">${fmt(aft)}</td></tr>`; }).join('');
+    return `<tr${aft < 0 ? ' style="background:#d9f7be;color:#1f3d0c"' : ''}><td><b>${esc(oDn(d.p))}</b>${oMs(d)}</td><td>${esc(d.c)}</td><td>${esc(d.s)}</td><td class="num"><b>${ch > 0 ? '+' : ''}${fmt(ch)}</b></td><td class="num">${now === null ? '<span class="pill warn">칸 없음</span>' : fmt(now)}</td><td class="num">${fmt(aft)}</td><td class="num">${oSo(d, now, aft, i)}</td><td class="num">${fmt(d.a)}</td><td class="num">${fmt(d.raw)}</td><td class="num" style="white-space:nowrap">${fc}</td></tr>`; }).join('');   // 12/15 사용자: 이번 변화·지금 재고·반영 뒤를 사이즈 옆으로 (확인하기 가깝게)
   const warns = (r.warns || []).map(w => `<div class="warnbox">⚠ ${esc(w[1])} · ${esc(String(w[3]).slice(-70))} · ${esc(w[4])}개 — ${esc(w[5])}</div>`).join('');
   $('out-prev').innerHTML = `<div class="card">
     <div class="chead"><span class="pname">${esc(r.date)} 출고 (${esc(r.stage)}${r.stage === '1차' ? ' · 보내기 전' : ' · 보내기 뒤 확정'})</span><span class="muted">계산 ${esc(r.at)} · 주문 줄 ${fmt(r.lines)}</span>
@@ -2672,7 +2678,7 @@ async function outShow() {
       ${warns ? `<p class="muted" style="margin:0 0 6px">아래 ${(r.warns || []).length}줄은 <b>안 빼요</b> (시트에 없는 상품·확인 필요):</p>${warns}` : ''}
       ${+r.excluded ? `<p class="muted">외부 주문 제외 ${fmt(r.excluded)}개는 안 뺌</p>` : ''}${+r.cancelled ? `<p class="muted">[취소] ${fmt(r.cancelled)}개는 안 뺌</p>` : ''}${+r.pending ? `<p class="muted">미송 ${fmt(r.pending)}개는 나가는 날 뺌</p>` : ''}
     </div>
-    ${OUT.rows.length ? `<div class="tbox"><table class="t"><tr><th>상품</th><th>색상</th><th>사이즈</th><th style="text-align:right">이미 뺀</th><th style="text-align:right">새 계산</th><th style="text-align:right">안 나감</th><th style="text-align:right">이번 변화</th><th style="text-align:right">지금 재고</th><th style="text-align:right">반영 뒤</th></tr>${rows}</table></div>`
+    ${OUT.rows.length ? `<div class="tbox"><table class="t"><tr><th>상품</th><th>색상</th><th>사이즈</th><th style="text-align:right">이번 변화</th><th style="text-align:right">지금 재고</th><th style="text-align:right">반영 뒤</th><th style="text-align:right">품절</th><th style="text-align:right">이미 뺀</th><th style="text-align:right">새 계산</th><th style="text-align:right">안 나감</th></tr>${rows}</table></div>`
       : ''}
     <div class="sticky-act"><span class="muted">${diffs.length ? `${diffs.length}칸이 바뀌어요. 연두색 줄 = 반영 뒤 마이너스 (재고조사 대상)` : ''}</span><span style="margin-left:auto"></span>
       ${Object.keys(m).length ? `<button class="btn" onclick="outUndo()">이 날 반영 전부 되돌리기</button>` : ''}
@@ -2724,6 +2730,23 @@ async function outApply() {
   });
   await outShow();
 }
+document.addEventListener('click', async e => {     // 12/15 사용자: 출고 표 [품절] → 그 칸 품절 표시 (soSave 와 같은 방식, 재고 숫자는 안 바뀜)
+  const b = e.target.closest('[data-oso]'); if (!b || b.disabled) return;
+  if (liveBlock()) return;
+  const x = (OUT.rows || [])[+b.dataset.oso]; if (!x) return;
+  const pi = findProd(x.p); if (pi < 0) { toast('V6에 없는 상품이에요', true); return; }
+  const p = norm(S.inv[pi].name), stock = stockOf(x.p, x.c, x.s);
+  if (S.so[key(p, x.c, x.s)]) { toast('이미 품절 표시돼 있어요'); return; }
+  b.disabled = true;
+  try {
+    const id = 'so' + uid(), rec = {product: p, color: norm(x.c), size: String(x.s), kind: '품절', memo: '출고 화면에서', by: S.user.email || '', at: Date.now()};
+    await db.ref(PATH.so + '/' + id).set(rec);
+    await db.ref(`${PATH.log}/${today()}/${id}`).set({at: rec.at, by: rec.by, type: '품절표시', product: p, color: rec.color, size: rec.size, before: stock, after: stock, delta: 0, memo: '품절 표시 · 출고 화면에서'});
+    S.so[key(p, x.c, x.s)] = Object.assign({id}, rec);
+    b.outerHTML = '<span class="pill bad">품절</span>';
+    toast(`${dname(S.inv[pi])} ${x.c} ${x.s} 품절 표시했어요`);
+  } catch (er) { toast('저장 못 했어요: ' + er.message, true); b.disabled = false; }
+});
 document.addEventListener('click', async e => {     // 12/9 사용자: '안 나감' [−][+] → 그 날짜 출고반영/안나감 에만 저장 (재고는 [반영하기] 때 바뀜)
   const b = e.target.closest('[data-ofi]'); if (!b || b.disabled) return;
   if (liveBlock() || !OUT.r) return;
@@ -3028,6 +3051,7 @@ def oc_calc(date, body, run):
     return json.dumps({"ok": True, "date": date, "stage": stage, "ran": ran, "file": f.name,
             "at": datetime.fromtimestamp(f.stat().st_mtime).strftime("%H:%M:%S"),
             "cells": cells, "total": sum(c[3] for c in cells), "noResult": no_res,
+            "misong": [[r[4], r[5], r[6], r[7], r[0]] for r in rows if len(r) > 8 and r[0].startswith("미송") and r[8] == "차감"],   # 12/15 사용자: 예전 미송이 오늘 나가서 빠지는 줄 → 표에 눈에 띄게
             "warns": warns + [[r[0], r[1], r[2], r[3], r[7], "제외: " + r[9]] for r in rows if len(r) > 9 and r[8] == "제외"],   # 12/15 사용자: 제외(S-·A- 외부 주문)도 빨간 줄로 → 읽었는지 보이게
             "excluded": summ.get("제외 수량 (스타포스 등)", 0), "cancelled": summ.get("취소 수량 (미송 파일 [취소], 차감 안 함)", 0),
             "pending": summ.get("미송 수량 (다음 영업일에 나감, 오늘 안 뺌)", 0), "lines": len(rows), "log": log[-1500:],
