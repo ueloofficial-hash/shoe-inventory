@@ -2210,6 +2210,7 @@ function drawDocs() {
       <div class="pad" style="padding-bottom:4px">
         ${d.warns.length ? d.warns.map(w => `<div class="warnbox">⚠ ${esc(w)}</div>`).join('') : (/^(사진|PDF|엑셀)/.test(d.source) && use.length ? '<div class="okbox">✓ 서류에 적힌 합계와 맞아요</div>' : '')}
         <div data-rdneg="${di}">${rdNegHtml(d)}</div>
+        <div data-rdprice="${di}">${rdPriceHtml(d)}</div>
         ${d.skipped.length ? `<div class="muted" style="font-size:12.5px">숫자를 못 찾은 줄: ${d.skipped.map(esc).join(' / ')}</div>` : ''}
         ${nz.length ? `<div class="box" style="margin:8px 0"><b>V6 에 없는 칸 ${nz.length}줄은 안 넣어요</b> (넣을 수량 0): ${nz.map(r => esc(`${r.name} ${r.color} ${r.size}`)).join(', ')}<br><span class="muted">잘못 적은 줄이면 그대로 두세요. 정말 새 칸이면 그 줄의 넣을 수량을 적거나</span> <button class="btn sm" data-rdnew="${di}">새 칸도 서류 수량대로 넣기</button></div>` : ''}
         ${(() => { const L = autoSoList(use); return L.length ? `<div class="okbox">입고로 저장하면 품절 표시 <b>${L.length}칸</b>이 풀려요: ${L.map(x => esc(`${x.p} ${x.c} ${x.s}`)).join(', ')}</div>` : ''; })()}
@@ -2233,7 +2234,43 @@ function drawDocs() {
 function rdStat(d) {   // 12/2: 칸·합계 (서류와 다르면 같이 보여 줌)
   const ok = d.rows.filter(r => r.st !== 'err' && r.st !== 'dup'), use = ok.filter(r => r.qty > 0);
   const tot = use.reduce((s, r) => s + r.qty, 0), tot0 = ok.reduce((s, r) => s + (r.qty0 ?? r.qty), 0);
-  return `<span>칸 <b>${use.length}</b></span><span>합계 <b>${fmt(tot)}</b>켤레</span>${tot !== tot0 ? `<span style="color:var(--bad)">서류 ${fmt(tot0)} → 넣을 ${fmt(tot)} (${tot - tot0 > 0 ? '+' : ''}${fmt(tot - tot0)})</span>` : ''}`;
+  const pc = rdPrice(d);
+  return `<span>칸 <b>${use.length}</b></span><span>합계 <b>${fmt(tot)}</b>켤레</span>${tot !== tot0 ? `<span style="color:var(--bad)">서류 ${fmt(tot0)} → 넣을 ${fmt(tot)} (${tot - tot0 > 0 ? '+' : ''}${fmt(tot - tot0)})</span>` : ''}${pc && pc.ok ? `<span>금액 <b>${fmt(pc.sum)}</b>원${pc.miss.length ? ` <b style="color:var(--bad)">(가격 없음 ${pc.miss.length})</b>` : ''}</span>` : ''}`;
+}
+// 12/16 사용자: LCH 주문서를 입고로 읽으면 가격 탭(LCH · V6 상품 연결된 줄)으로 금액 자동 계산. 연결 안 된 상품은 '가격 없음'으로 따로 보여 줌 (번호만 같은 다른 업체 가격은 안 씀)
+function rdIsLch(d) { return RDK === '입고' && /lch/i.test(`${d.title || ''} ${d.source || ''}`); }
+function rdPrice(d) {
+  if (!rdIsLch(d)) return null;
+  prWatch();
+  if (S.price === undefined) return {ok: false};
+  const map = {};   // V6 상품 번호 → [가격 줄]
+  prItems().filter(x => x.sup === 'LCH' && x.link).forEach(x => { const i = findProd(x.link); if (i >= 0) (map[i] = map[i] || []).push(x); });
+  const by = {}, order = [];
+  d.rows.filter(r => r.st !== 'err' && r.st !== 'dup' && r.qty > 0).forEach(r => {
+    const i = r.st === 'newp' ? -1 : findProd(r.name), k = i >= 0 ? 'i' + i : 'n' + r.name;
+    if (!by[k]) { by[k] = {name: i >= 0 ? dname(S.inv[i]) : r.name, qty: 0, ps: i >= 0 ? (map[i] || []) : []}; order.push(k); }
+    by[k].qty += r.qty;
+  });
+  const rows = order.map(k => by[k]).map(x => Object.assign(x, {unit: x.ps.length ? Number(x.ps[0].price) || 0 : null, amt: x.ps.length ? (Number(x.ps[0].price) || 0) * x.qty : 0}));
+  return {ok: true, rows, sum: rows.reduce((s, x) => s + x.amt, 0), miss: rows.filter(x => x.unit === null), many: rows.filter(x => x.ps.length > 1)};
+}
+function rdPriceHtml(d) {
+  const pc = rdPrice(d); if (!pc) return '';
+  if (!pc.ok) return '<div class="box muted" style="margin:8px 0">💰 가격 불러오는 중…</div>';
+  const priced = pc.rows.filter(x => x.unit !== null);
+  return `<div class="box" style="margin:8px 0"><b>💰 LCH 가격으로 계산: ${fmt(pc.sum)}원</b> <span class="muted">(가격 있는 ${priced.length}개 상품 · ${fmt(priced.reduce((s, x) => s + x.qty, 0))}켤레)</span>
+    ${pc.miss.length ? `<div style="color:var(--bad);margin-top:4px">⚠ 가격 없음 ${pc.miss.length}개 — 금액에 안 들어갔어요: ${pc.miss.map(x => esc(`${x.name} ${x.qty}켤레`)).join(', ')}<br><span class="muted">가격 탭에서 그 상품 줄을 [고치기] → 'V6 상품'으로 연결하면 다음부터 계산돼요.</span></div>` : ''}
+    ${pc.many.length ? `<div style="color:var(--bad);margin-top:4px">⚠ 가격 줄이 2개 이상 연결된 상품: ${pc.many.map(x => esc(`${x.name} (${x.ps.map(p => fmt(p.price)).join(' / ')})`)).join(', ')} — 첫 번째 가격으로 계산했어요</div>` : ''}
+    <details style="margin-top:4px"><summary class="muted">상품별 보기</summary><div class="tbox" style="max-height:260px"><table class="t"><tr><th>상품</th><th style="text-align:right">켤레</th><th style="text-align:right">단가</th><th style="text-align:right">금액</th></tr>
+    ${pc.rows.map(x => `<tr><td>${esc(x.name)}</td><td class="num">${fmt(x.qty)}</td><td class="num">${x.unit === null ? '<span style="color:var(--bad)">없음</span>' : fmt(x.unit)}</td><td class="num">${x.unit === null ? '' : fmt(x.amt)}</td></tr>`).join('')}
+    </table></div></details></div>`;
+}
+function rdPriceRefresh() {   // 가격을 늦게 받았거나 넣을 수량을 고쳤을 때 금액만 다시
+  if (!RD.docs || !RD.docs.length) return;
+  RD.docs.forEach((d, di) => {
+    const p = document.querySelector(`[data-rdprice="${di}"]`); if (p) p.innerHTML = rdPriceHtml(d);
+    const st = document.querySelector(`[data-rdstat="${di}"]`); if (st) st.innerHTML = rdStat(d);
+  });
 }
 function rdDiffMemo(d) {   // 12/2: 서류와 다르게 넣은 칸을 기록 메모로
   const ch = d.rows.filter(r => r.st !== 'err' && r.st !== 'dup' && r.qty0 !== undefined && r.qty !== r.qty0);
@@ -2251,6 +2288,7 @@ document.addEventListener('input', e => {
   const tr = q.closest('tr'); if (tr) tr.style.background = d.rows[ri].qty !== d.rows[ri].qty0 ? 'var(--warn-bg,#fff7e0)' : '';
   const st = document.querySelector(`[data-rdstat="${di}"]`); if (st) st.innerHTML = rdStat(d);
   const ng = document.querySelector(`[data-rdneg="${di}"]`); if (ng) ng.innerHTML = rdNegHtml(d);   // 12/14: 넣을 수량 고치면 마이너스 목록도 다시
+  const pp = document.querySelector(`[data-rdprice="${di}"]`); if (pp) pp.innerHTML = rdPriceHtml(d);   // 12/16: 금액도 다시
   const sv = document.querySelector(`[data-rdsave="${di}"]`); if (sv) sv.disabled = !d.rows.some(r => r.st !== 'err' && r.st !== 'dup' && r.qty > 0);
 });
 document.addEventListener('click', e => {   // 12/9 사용자: 저장 전에 읽은 결과 지우기 (재고·기록은 안 바뀜)
@@ -3133,7 +3171,7 @@ function go(v) {
 /* ════════ 가격 (12/16 사용자: 구글시트 가격 탭을 V6로 깔끔하게 · 앞으로 가격은 V6에서만 고침 · 5명 다 봄) ════════ */
 const PR = {q: '', sup: '', on: false};
 const PR_ORDER = ['LCH', '한성무역', '유니스타', '신흥', 'U2R', '썬코리아', '앵거스', '루나마틴', '자유고무', '도도', '시티라이프', '포장재'];
-function prWatch() { if (PR.on) return; PR.on = true; db.ref(PATH.price).on('value', snap => { S.price = snap.val() || {}; if (S.view === 'price') renderPrice(); }); }
+function prWatch() { if (PR.on) return; PR.on = true; db.ref(PATH.price).on('value', snap => { S.price = snap.val() || {}; if (S.view === 'price') renderPrice(); rdPriceRefresh(); }); }
 function prItems() { return Object.entries((S.price && S.price.items) || {}).map(([id, r]) => Object.assign({id}, r)).filter(r => r && r.name); }
 function prSups(all) { return [...new Set(all.map(r => r.sup || '기타'))].sort((a, b) => ((PR_ORDER.indexOf(a) + 1) || 99) - ((PR_ORDER.indexOf(b) + 1) || 99) || a.localeCompare(b, 'ko')); }
 function prHist(r) {   // hist = 최근 것부터 → 보여줄 땐 옛날 → 최근
