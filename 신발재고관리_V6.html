@@ -1625,8 +1625,12 @@ function colorAlias(p, color) {
     || one(cols.filter(c => compact(c).replace(/\//g, '') === k.replace(/\//g, '')));   // 블랙그레이 = 블랙/그레이
 }
 function parseText(txt) {
-  const lines = txt.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  let lines = txt.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const doc = {source: '글', title: '', date: '', kind: guessKind(txt), rows: [], warns: [], skipped: [], txt};
+  // 12/16 사용자: 키엘노엘 주문 글처럼 "품명:" 줄이 있으면 그 줄만 읽음 (이름·전화번호·주소·요청사항 줄은 안 읽음 — 전화번호를 사이즈로 읽던 것 막음)
+  { const PM = /^(?:\d+\s*[.)]\s*)?품\s*명\s*[:：]\s*/, pm = lines.filter(l => PM.test(l));
+    if (pm.length) { if (!PM.test(lines[0])) doc.title = lines[0].slice(0, 40); lines = pm.map(l => l.replace(PM, ''));
+      doc.notes = [`"품명:" 줄 ${pm.length}개만 읽었어요 (이름·전화번호·주소·요청사항 줄은 안 읽어요)`]; } }
   // 날짜: 진짜 날짜만 (12/1: "250/8" 사이즈/수량을 50월 8일로 읽던 것 → 앞뒤가 숫자면 안 읽고, 월 1~12·일 1~31 만)
   for (const dm of txt.matchAll(/(?<!\d)(?:20(\d{2})\s*[.\-\/년]\s*)?(\d{1,2})\s*[\/.월]\s*(\d{1,2})(?!\d)/g)) {
     if (+dm[2] >= 1 && +dm[2] <= 12 && +dm[3] >= 1 && +dm[3] <= 31) { doc.date = `${dm[1] ? '20' + dm[1] : new Date().getFullYear()}-${pad2(dm[2])}-${pad2(dm[3])}`; break; }
