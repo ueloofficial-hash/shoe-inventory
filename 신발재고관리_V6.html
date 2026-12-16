@@ -298,8 +298,9 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
   <!-- ═══ 입고 ═══ -->
   <section id="v-recv" class="hidden">
     <h2>📦 입고</h2>
-    <p class="desc">컨테이너처럼 한꺼번에 들어오면 <b>엑셀로 한 번에</b>, 몇 상품만 들어오면 <b>상품별로</b> 넣으세요. 넣기 전에 꼭 미리보기를 보여드려요.</p>
-    <div class="tabs2" style="flex-wrap:wrap"><button data-rt="read" class="on">💬 글·사진으로</button><button data-rt="plan">📋 입고 예정 <b id="plan-n"></b></button><button data-rt="bulk">엑셀로 한 번에</button><button data-rt="one">상품별로</button></div>
+    <p class="desc">주문서·명세서·엑셀·카톡 글을 아래 칸에 넣으세요. 넣기 전에 꼭 미리보기를 보여드려요.</p>
+    <!-- 12/16 사용자: 입고 예정·엑셀로 한 번에·상품별로 버튼 숨김 (글·사진으로 에서 다 됨). 코드는 그대로 -->
+    <div class="tabs2" style="flex-wrap:wrap"><button data-rt="read" class="on">💬 글·사진으로</button><button data-rt="plan" class="hidden">📋 입고 예정 <b id="plan-n"></b></button><button data-rt="bulk" class="hidden">엑셀로 한 번에</button><button data-rt="one" class="hidden">상품별로</button></div>
     <div id="recv-read">
       <div class="card pad">
         <b>카톡 글을 붙여넣거나, 파일을 끌어다 놓으세요</b> <span class="muted">— 카톡 글·txt, 엑셀(칸 순서: 상품명·색상·사이즈·수량)은 무료. 사진·PDF 는 AI 키가 있어야 읽어요</span>
