@@ -474,7 +474,7 @@ const firebaseConfig = {
 const ROOT = window.__V6_ROOT !== undefined ? window.__V6_ROOT : 'V6/';
 // 실시간 연결 (11/20): V5 원본 재고를 그대로 보여 줌. V6 에서는 원본에 절대 안 씀 (보기 전용)
 const LIVE = {on: window.__V6_LIVE !== undefined ? !!window.__V6_LIVE : false};   // 11/23 사장님: V5 말고 V6 자체 재고(V6/inventory)로
-const PATH = {inv: LIVE.on ? 'inventory' : ROOT + 'inventory', so: LIVE.on ? '품절표시' : ROOT + '품절표시', log: ROOT + '재고기록', sales: ROOT + '판매요약', plan: ROOT + '입고예정', cfg: ROOT + '설정', seen: ROOT + '읽은서류', chk: ROOT + '서류체크', nm: ROOT + '이름표', price: ROOT + '가격', bak: ROOT + '백업', bakIdx: ROOT + '백업목록'};
+const PATH = {inv: LIVE.on ? 'inventory' : ROOT + 'inventory', so: LIVE.on ? '품절표시' : ROOT + '품절표시', log: ROOT + '재고기록', sales: ROOT + '판매요약', plan: ROOT + '입고예정', cfg: ROOT + '설정', seen: ROOT + '읽은서류', chk: ROOT + '서류체크', nm: ROOT + '이름표', price: ROOT + '가격', lch: ROOT + 'LCH장부', bak: ROOT + '백업', bakIdx: ROOT + '백업목록'};
 const AI_MODEL = 'claude-opus-5-5';
 const SDK_URL = 'https://esm.sh/@anthropic-ai/sdk@1.11.0';
 firebase.initializeApp(firebaseConfig);
@@ -2239,20 +2239,29 @@ function rdStat(d) {   // 12/2: 칸·합계 (서류와 다르면 같이 보여 �
 }
 // 12/16 사용자: LCH 주문서를 입고로 읽으면 가격 탭(LCH · V6 상품 연결된 줄)으로 금액 자동 계산. 연결 안 된 상품은 '가격 없음'으로 따로 보여 줌 (번호만 같은 다른 업체 가격은 안 씀)
 function rdIsLch(d) { return RDK === '입고' && /lch/i.test(`${d.title || ''} ${d.source || ''}`); }
-function rdPrice(d) {
-  if (!rdIsLch(d)) return null;
-  prWatch();
+function rdPrice(d, force) {
+  if (!force && !rdIsLch(d)) return null;
+  prWatch(); lchWatch();
   if (S.price === undefined) return {ok: false};
-  const map = {};   // V6 상품 번호 → [가격 줄]
-  prItems().filter(x => x.sup === 'LCH' && x.link).forEach(x => { const i = findProd(x.link); if (i >= 0) (map[i] = map[i] || []).push(x); });
+  const map = {}, byName = {};   // V6 상품 번호 → [가격 줄] / 가격 줄 이름 → [가격 줄]
+  const lch = prItems().filter(x => x.sup === 'LCH');
+  lch.filter(x => x.link).forEach(x => { const i = findProd(x.link); if (i >= 0) (map[i] = map[i] || []).push(x); });
+  lch.forEach(x => { const n = compact(x.name); if (n) (byName[n] = byName[n] || []).push(x); });
   const by = {}, order = [];
   d.rows.filter(r => r.st !== 'err' && r.st !== 'dup' && r.qty > 0).forEach(r => {
     const i = r.st === 'newp' ? -1 : findProd(r.name), k = i >= 0 ? 'i' + i : 'n' + r.name;
-    if (!by[k]) { by[k] = {name: i >= 0 ? dname(S.inv[i]) : r.name, qty: 0, ps: i >= 0 ? (map[i] || []) : []}; order.push(k); }
+    if (!by[k]) {
+      let ps = i >= 0 ? (map[i] || []) : [];
+      // 12/16 사용자: 연결이 없으면 주문서에 적힌 이름 그대로 LCH 가격 줄에서 찾음 (850 처럼 창고 칸 없는 타업체 주문분). LCH 주문서라 다른 업체와 안 섞임
+      if (!ps.length) for (const n of [r.name0, r.name, i >= 0 ? dname(S.inv[i]) : '']) { const h = n && byName[compact(n)]; if (h) { ps = h; break; } }
+      by[k] = {name: i >= 0 ? dname(S.inv[i]) : r.name, qty: 0, ps};
+      order.push(k);
+    }
     by[k].qty += r.qty;
   });
-  const rows = order.map(k => by[k]).map(x => Object.assign(x, {unit: x.ps.length ? Number(x.ps[0].price) || 0 : null, amt: x.ps.length ? (Number(x.ps[0].price) || 0) * x.qty : 0}));
-  return {ok: true, rows, sum: rows.reduce((s, x) => s + x.amt, 0), miss: rows.filter(x => x.unit === null), many: rows.filter(x => x.ps.length > 1)};
+  // 같은 이름·연결 가격 줄이 2개 이상이면 계산 안 하고 경고 (예전 840 13,000 / 15,000)
+  const rows = order.map(k => by[k]).map(x => { const one = x.ps.length === 1; return Object.assign(x, {unit: one ? Number(x.ps[0].price) || 0 : null, amt: one ? (Number(x.ps[0].price) || 0) * x.qty : 0}); });
+  return {ok: true, rows, sum: rows.reduce((s, x) => s + x.amt, 0), miss: rows.filter(x => !x.ps.length), many: rows.filter(x => x.ps.length > 1)};
 }
 function rdPriceHtml(d) {
   const pc = rdPrice(d); if (!pc) return '';
@@ -2260,7 +2269,8 @@ function rdPriceHtml(d) {
   const priced = pc.rows.filter(x => x.unit !== null);
   return `<div class="box" style="margin:8px 0"><b>💰 LCH 가격으로 계산: ${fmt(pc.sum)}원</b> <span class="muted">(가격 있는 ${priced.length}개 상품 · ${fmt(priced.reduce((s, x) => s + x.qty, 0))}켤레)</span>
     ${pc.miss.length ? `<div style="color:var(--bad);margin-top:4px">⚠ 가격 없음 ${pc.miss.length}개 — 금액에 안 들어갔어요: ${pc.miss.map(x => esc(`${x.name} ${x.qty}켤레`)).join(', ')}<br><span class="muted">가격 탭에서 그 상품 줄을 [고치기] → 'V6 상품'으로 연결하면 다음부터 계산돼요.</span></div>` : ''}
-    ${pc.many.length ? `<div style="color:var(--bad);margin-top:4px">⚠ 가격 줄이 2개 이상 연결된 상품: ${pc.many.map(x => esc(`${x.name} (${x.ps.map(p => fmt(p.price)).join(' / ')})`)).join(', ')} — 첫 번째 가격으로 계산했어요</div>` : ''}
+    ${pc.many.length ? `<div style="color:var(--bad);margin-top:4px">⚠ 같은 이름 LCH 가격 줄이 2개 이상: ${pc.many.map(x => esc(`${x.name} (${x.ps.map(p => fmt(p.price)).join(' / ')})`)).join(', ')} — 어느 가격인지 몰라서 금액에 안 넣었어요. 가격 탭에서 하나만 남기거나 연결하세요.</div>` : ''}
+    ${(() => { const vat = Math.round(pc.sum * 0.1), L = lchState(); return `<div style="margin-top:4px">부가세 ${fmt(vat)}원 · <b>이번 합계 ${fmt(pc.sum + vat)}원</b>${L.start ? ` <span class="muted">· 저장하면 LCH 장부에 들어가요: 잔액 ${fmt(L.bal)} → <b>${fmt(L.bal + pc.sum + vat)}원</b></span>` : ' <span class="muted">· LCH 장부 시작 잔액을 아직 안 정했어요 (가격 탭 → LCH 거래 장부)</span>'}</div>`; })()}
     <details style="margin-top:4px"><summary class="muted">상품별 보기</summary><div class="tbox" style="max-height:260px"><table class="t"><tr><th>상품</th><th style="text-align:right">켤레</th><th style="text-align:right">단가</th><th style="text-align:right">금액</th></tr>
     ${pc.rows.map(x => `<tr><td>${esc(x.name)}</td><td class="num">${fmt(x.qty)}</td><td class="num">${x.unit === null ? '<span style="color:var(--bad)">없음</span>' : fmt(x.unit)}</td><td class="num">${x.unit === null ? '' : fmt(x.amt)}</td></tr>`).join('')}
     </table></div></details></div>`;
@@ -2345,6 +2355,7 @@ async function storeDoc(x) {   // 확인창 없이 저장 (확인은 부르는 �
     const memo = [tag + title, d.memo, rdDiffMemo(d)].filter(Boolean).join(' · ');
     const res = await writeChanges(use.map(r => ({product: r.name, color: r.color, size: r.size, mode: 'add', value: kind === '출고' ? -r.qty : r.qty})), kind, memo, {allowNew: kind === '입고'});
     if (!res || !res.done.length) return false;
+    if (kind === '입고' && /lch/i.test(`${title} ${d.source || ''}`)) await lchRecord(d, title);   // 12/16 사용자: LCH 주문서 입고 → LCH 장부에 소계·부가세
   }
   if (ck) await chkMark(today(), ck.k, {title, kind});
   if (d.fp) await db.ref(PATH.seen + '/' + d.fp).set({at: Date.now(), by: S.user.email || '', kind, title});
@@ -3189,9 +3200,94 @@ function renderPrice() {
       ${sups.map(s => `<button class="btn sm${PR.sup === s ? ' pri' : ''}" data-prsup="${esc(s)}">${esc(s)} ${all.filter(r => (r.sup || '기타') === s).length}</button>`).join('')}
       <span style="margin-left:auto"></span>
       <button class="btn" data-pre="">＋ 가격 추가</button><button class="btn" onclick="prXls()">⬇ 엑셀</button></div></div>
+    <div id="lch-box"></div>
     <div id="pr-list"></div>`;
+  lchDraw();
   prList();
 }
+/* ════════ LCH 거래 장부 (12/16 사용자: 사장님이 매일 입금하지 않으니 명세서처럼 전잔액) ════════
+   V6/LCH장부 = {시작: {bal, day}, 거래/{key}: {day, title, sub, vat, pairs, miss}, 입금/{key}: {day, amt, memo}, 지운것/{key}}
+   잔액 = 시작 잔액(그날 명세서 '합계') + 그 뒤 날짜 거래(소계+부가세) − 그 뒤 날짜 입금 */
+const LCHB = {on: false};
+function lchWatch() { if (LCHB.on) return; LCHB.on = true; db.ref(PATH.lch).on('value', s => { S.lch = s.val() || {}; lchDraw(); rdPriceRefresh(); }); }
+function lchState() {
+  lchWatch();
+  const L = S.lch || {}, st = L['시작'] || null;
+  const ev = [].concat(Object.entries(L['거래'] || {}).map(([k, x]) => Object.assign({k, t: '거래', plus: (Number(x.sub) || 0) + (Number(x.vat) || 0)}, x)),
+                       Object.entries(L['입금'] || {}).map(([k, x]) => Object.assign({k, t: '입금', plus: -(Number(x.amt) || 0)}, x)))
+    .sort((a, b) => String(a.day).localeCompare(String(b.day)) || (a.at || 0) - (b.at || 0));
+  let bal = st ? Number(st.bal) || 0 : 0;
+  ev.forEach(x => { x.inStart = !!(st && String(x.day) <= String(st.day)); if (!x.inStart) bal += x.plus; x.bal = x.inStart ? null : bal; });
+  return {start: st, ev, bal};
+}
+function lchDraw() {
+  const box = $('lch-box'); if (!box) return;
+  if (PR.sup && PR.sup !== 'LCH') { box.innerHTML = ''; return; }
+  if (S.lch === undefined) { lchWatch(); box.innerHTML = '<div class="card pad muted">LCH 장부 불러오는 중…</div>'; return; }
+  const L = lchState(), rows = L.ev.slice().reverse();
+  box.innerHTML = `<div class="card"><div class="row" style="padding:10px 14px;flex-wrap:wrap;gap:8px"><b>🧾 LCH 거래 장부</b>
+      ${L.start ? `<span>지금 잔액 <b style="font-size:17px">${fmt(L.bal)}</b>원</span><span class="muted">(시작: ${esc(L.start.day)} 명세서 합계 ${fmt(L.start.bal)}원)</span>` : '<span class="muted">시작 잔액을 먼저 정하세요 — LCH 명세서 맨 아래 <b>합계</b>와 그 명세서 날짜</span>'}
+      <span style="margin-left:auto"></span><button class="btn" data-lch="pay">💵 입금 넣기</button><button class="btn" data-lch="start">시작 잔액 정하기</button></div>
+    <div class="muted" style="padding:0 14px 6px;font-size:12.5px">LCH 주문서를 입고 탭에서 저장하면 소계·부가세(10%)가 저절로 들어가요. 명세서 합계와 다르면 그 줄 [고치기]로 맞추세요.</div>
+    <div class="tbox" style="max-height:320px"><table class="t"><tr><th>날짜</th><th>내용</th><th style="text-align:right">소계</th><th style="text-align:right">부가세</th><th style="text-align:right">입금</th><th style="text-align:right">잔액</th><th></th></tr>
+    ${rows.map(x => `<tr${x.inStart ? ' class="muted"' : ''}><td>${esc(x.day)}</td><td>${x.t === '입금' ? '💵 입금' : esc(x.title || 'LCH 주문서')}${x.memo ? ` <span class="muted">${esc(x.memo)}</span>` : ''}${(x.miss || []).length ? ` <span style="color:var(--bad)" title="${esc(x.miss.join(', '))}">가격 없음 ${x.miss.length}</span>` : ''}${x.inStart ? ' <span class="muted">(시작 잔액에 포함)</span>' : ''}</td>
+      <td class="num">${x.t === '거래' ? fmt(x.sub) : ''}</td><td class="num">${x.t === '거래' ? fmt(x.vat) : ''}</td><td class="num">${x.t === '입금' ? fmt(x.amt) : ''}</td><td class="num"><b>${x.bal === null ? '' : fmt(x.bal)}</b></td>
+      <td><button class="btn sm" data-lch="edit|${x.t}|${esc(x.k)}">고치기</button></td></tr>`).join('')}
+    ${L.start ? `<tr class="muted"><td>${esc(L.start.day)}</td><td>시작 잔액 (명세서 합계)</td><td></td><td></td><td></td><td class="num"><b>${fmt(L.start.bal)}</b></td><td></td></tr>` : ''}
+    ${!rows.length && !L.start ? '<tr><td colspan="7" class="muted">아직 없어요</td></tr>' : ''}
+    </table></div></div>`;
+}
+async function lchRecord(d, title) {   // 입고 저장 뒤 부름 — 실패해도 재고는 이미 저장됨 (토스트만)
+  try {
+    const pc = rdPrice(d, true); if (!pc || !pc.ok) { toast('LCH 장부: 가격을 못 불러와서 안 넣었어요. 가격 탭 장부에서 직접 넣어 주세요', true); return; }
+    const key = d.fp ? 'f' + String(d.fp).replace(/[.#$\[\]\/]/g, '_') : 'p' + uid();
+    const vat = Math.round(pc.sum * 0.1);
+    const rec = {day: today(), title, sub: pc.sum, vat, pairs: pc.rows.reduce((s, x) => s + x.qty, 0), miss: pc.miss.concat(pc.many).map(x => `${x.name} ${x.qty}켤레`), at: Date.now(), by: S.user.email || ''};
+    const res = await db.ref(`${PATH.lch}/거래/${key}`).transaction(o => o ? undefined : rec);
+    if (!res.committed) { toast('LCH 장부: 이 서류는 이미 들어가 있어요', true); return; }
+    toast(`LCH 장부에 ${fmt(pc.sum + vat)}원 (부가세 포함) 넣었어요${rec.miss.length ? ` · 가격 없음 ${rec.miss.length}` : ''}`, !!rec.miss.length);
+  } catch (e) { console.warn('LCH 장부', e); toast('LCH 장부에 못 넣었어요. 가격 탭 장부에서 직접 넣어 주세요', true); }
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-lch]'); if (!b) return;
+  const [act, t, k] = b.dataset.lch.split('|'), by = S.user.email || '', now = Date.now();
+  const numOf = id => Number(String($(id).value).replace(/[^\d-]/g, '')) || 0;
+  if (act === 'start') {
+    const st = (S.lch || {})['시작'] || {};
+    if (!await confirmBox('LCH 시작 잔액', `<p class="muted">LCH 명세서 맨 아래 <b>합계</b>(전잔액 + 이번 소계 + 부가세 − 입금)를 넣으세요. 그 날짜까지 장부에 있는 줄은 이 금액에 포함된 걸로 보고, 다음 날부터 이어서 계산해요.</p>
+      <div class="field"><label>명세서 날짜</label><input class="inp" type="date" id="lc-day" value="${esc(st.day || today())}"></div>
+      <div class="field"><label>그 명세서 합계 (원)</label><input class="inp" id="lc-bal" inputmode="numeric" value="${st.bal === undefined ? '' : esc(st.bal)}"></div>`, '저장')) return;
+    const day = $('lc-day').value, bal = numOf('lc-bal'); if (!day) { toast('날짜를 넣어 주세요', true); return; }
+    await db.ref(`${PATH.lch}/시작`).set({bal, day, at: now, by, prev: st.day ? {bal: st.bal, day: st.day} : null});
+    toast(`시작 잔액: ${day} ${fmt(bal)}원`); return;
+  }
+  if (act === 'pay') {
+    if (!await confirmBox('LCH 입금 넣기', `<div class="field"><label>입금한 날</label><input class="inp" type="date" id="lc-day" value="${today()}"></div>
+      <div class="field"><label>입금액 (원)</label><input class="inp" id="lc-amt" inputmode="numeric"></div>
+      <div class="field"><label>메모 (없어도 돼요)</label><input class="inp" id="lc-memo"></div>`, '저장')) return;
+    const day = $('lc-day').value, amt = numOf('lc-amt'), memo = norm($('lc-memo').value);
+    if (!day || !amt) { toast('날짜와 입금액을 넣어 주세요', true); return; }
+    await db.ref(`${PATH.lch}/입금`).push({day, amt, memo, at: now, by}); toast(`입금 ${fmt(amt)}원 넣었어요`); return;
+  }
+  if (act === 'edit') {
+    const path = `${PATH.lch}/${t}/${k}`, x = ((S.lch || {})[t] || {})[k]; if (!x) { toast('없는 줄이에요', true); return; }
+    const f = t === '거래'
+      ? `<div class="field"><label>소계 (원)</label><input class="inp" id="lc-sub" inputmode="numeric" value="${esc(x.sub)}"></div><div class="field"><label>부가세 (원)</label><input class="inp" id="lc-vat" inputmode="numeric" value="${esc(x.vat)}"></div>`
+      : `<div class="field"><label>입금액 (원)</label><input class="inp" id="lc-amt" inputmode="numeric" value="${esc(x.amt)}"></div>`;
+    if (!await confirmBox(`LCH 장부 고치기 · ${x.day}`, `<div class="field"><label>날짜</label><input class="inp" type="date" id="lc-day" value="${esc(x.day)}"></div>${f}
+      <div class="field"><label>메모</label><input class="inp" id="lc-memo" value="${esc(x.memo || '')}"></div>
+      ${(x.miss || []).length ? `<div class="muted">가격 없던 상품: ${esc(x.miss.join(', '))}</div>` : ''}
+      <label class="muted" style="display:block;margin-top:8px"><input type="checkbox" id="lc-del"> 이 줄 지우기</label>`, '저장')) return;
+    if ($('lc-del').checked) {
+      if (!await confirmBox('장부 줄 지우기', `${esc(x.day)} ${t} 줄을 지워요. 지운 줄은 'V6/LCH장부/지운것'에 남아요.`, '지우기', true)) return;
+      await db.ref(PATH.lch).update({[`지운것/${k}`]: Object.assign({}, x, {t, delAt: now, delBy: by}), [`${t}/${k}`]: null}); toast('지웠어요'); return;
+    }
+    const v = t === '거래' ? {sub: numOf('lc-sub'), vat: numOf('lc-vat')} : {amt: numOf('lc-amt')};
+    const old = t === '거래' ? {sub: x.sub, vat: x.vat} : {amt: x.amt};
+    await db.ref(path).update(Object.assign(v, {day: $('lc-day').value || x.day, memo: norm($('lc-memo').value), at2: now, by2: by, hist: [Object.assign({day: x.day, at: now}, old)].concat(x.hist || [])}));
+    toast('고쳤어요');
+  }
+});
 const prCmp = (a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ko', {numeric: true}) || (a.order || 0) - (b.order || 0);   // 12/16 사용자: 업체 안에서 상품 이름 오름차순 (숫자는 크기대로 804 < 1000)
 function prList() {   // 찾기 칸은 그대로 두고 표만 다시 그림 (한글 입력 안 끊기게)
   const box = $('pr-list'); if (!box) return;
