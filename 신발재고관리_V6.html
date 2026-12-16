@@ -1589,8 +1589,9 @@ async function completePlan(id) {
 }
 async function cancelPlan(id) {
   const p = S.plans[id]; if (!p) return;
-  if (!await confirmBox('입고 예정 취소', `<p><b>${esc(p.title)}</b>을(를) 취소할까요? 재고는 안 바뀌어요.</p>`, '취소하기', true)) return;
-  await db.ref(PATH.plan + '/' + id).update({status: '취소', doneAt: Date.now()});
+  if (!await confirmBox('입고 예정 취소', `<p><b>${esc(p.title)}</b>을(를) 취소할까요? 재고는 안 바뀌어요. 목록에서 없어지고 'V6/입고예정_취소'에만 남아요.</p>`, '취소하기', true)) return;
+  // 12/16 사용자: 취소하면 저장된 예정이 목록에서 없어지게 → 취소 보관함으로 옮기고 지움
+  await db.ref(ROOT).update({[`입고예정_취소/${id}`]: Object.assign({}, p, {status: '취소', doneAt: Date.now(), cancelBy: S.user.email || ''}), [`입고예정/${id}`]: null});
   toast('입고 예정을 취소했어요');
 }
 
