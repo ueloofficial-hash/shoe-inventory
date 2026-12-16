@@ -3154,13 +3154,14 @@ function renderPrice() {
     <div id="pr-list"></div>`;
   prList();
 }
+const prCmp = (a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ko', {numeric: true}) || (a.order || 0) - (b.order || 0);   // 12/16 사용자: 업체 안에서 상품 이름 오름차순 (숫자는 크기대로 804 < 1000)
 function prList() {   // 찾기 칸은 그대로 두고 표만 다시 그림 (한글 입력 안 끊기게)
   const box = $('pr-list'); if (!box) return;
   const all = prItems(), t = pasteQ(compact(PR.q));
   const hit =all.filter(r => (!PR.sup || (r.sup || '기타') === PR.sup) && (!t || pasteQ(compact([r.name, r.link, r.memo, r.sup, r.grp].join(' '))).includes(t)));
   const pn = n => { const i = n ? findProd(n) : -1; return i >= 0 ? dname(S.inv[i]) : (n ? `<span class="muted">${esc(n)} (없는 상품)</span>` : '<span class="muted">—</span>'); };
   const groups = prSups(hit).map(s => {
-    const rs = hit.filter(r => (r.sup || '기타') === s).sort((a, b) => String(a.grp || '').localeCompare(String(b.grp || ''), 'ko') || (a.order || 0) - (b.order || 0));
+    const rs = hit.filter(r => (r.sup || '기타') === s).sort(prCmp);
     return `<div class="card"><div class="row" style="padding:10px 14px"><b>${esc(s)}</b><span class="muted">${rs.length}개</span></div>
       <div class="tbox" style="max-height:none"><table class="t"><tr><th>묶음</th><th>상품</th><th>V6 상품</th><th style="text-align:right">지금 가격</th><th>이전 가격 (옛날 → 최근)</th><th>메모</th><th></th></tr>
       ${rs.map(r => `<tr><td class="muted">${esc(r.grp || '')}</td><td><b>${esc(r.name)}</b></td><td>${pn(r.link)}</td><td class="num"><b>${fmt(r.price)}</b></td><td class="muted">${prHist(r)}</td><td>${esc(r.memo || '')}</td><td><button class="btn sm" data-pre="${esc(r.id)}">고치기</button></td></tr>`).join('')}
@@ -3209,7 +3210,7 @@ async function prEdit(id) {
 }
 function prXls() {
   const rows = [['업체', '묶음', '상품', 'V6 상품', '지금 가격', '이전 가격 (옛날 → 최근)', '메모', '마지막 수정']].concat(prSups(prItems()).flatMap(s => prItems().filter(r => (r.sup || '기타') === s)
-    .sort((a, b) => String(a.grp || '').localeCompare(String(b.grp || ''), 'ko') || (a.order || 0) - (b.order || 0))
+    .sort(prCmp)
     .map(r => [s, r.grp || '', r.name, r.link || '', Number(r.price) || 0, (r.hist || []).slice().reverse().map(x => x.p).join(' → '), r.memo || '', r.at ? new Date(r.at).toLocaleString('ko-KR', {hour12: false}) + ' ' + String(r.by || '').split('@')[0] : ''])));
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), '가격'); XLSX.writeFile(wb, `V6_가격_${today()}.xlsx`);
 }
