@@ -1667,7 +1667,15 @@ function parseText(txt) {
     pairB.forEach(t => { const [s, q] = t.split('/'); out.push([s, +q]); });
     return {out};
   };
-  for (const line of lines) {
+  // 12/16 사용자: "230/3>0" = 3개 주문 들어왔지만 0개 출하 → 뒤 숫자(수정 후)로 읽음. 0이면 그 칸은 빼요. ('사이즈/수량>숫자' 모양일 때만)
+  const FIX = /(\d{3}|(?<![A-Za-z])(?:XXL|XL|FREE|S|M|L))\s*\/\s*(\d{1,5})\s*(?:>|→|->|=>)\s*(\d{1,5})(?!\d)/gi, fixes = [];
+  for (let line of lines) {
+    if (FIX.test(line)) {
+      FIX.lastIndex = 0;
+      const hd = line.slice(0, line.search(FIX)).trim(); FIX.lastIndex = 0;
+      line = line.replace(FIX, (m, s, a, b) => { fixes.push(`${hd} ${s.toUpperCase()} ${a}→${b}`); return +b > 0 ? `${s}/${b}` : ''; }).replace(/\s{2,}/g, ' ').trim();
+      if (!line) continue;
+    }
     const sr = shortRow(line);
     if (sr) {
       if (prevLine) { const ph = prevLine.replace(/[,·]/g, ' ').trim(); pickHead(ph, compact(ph)); if (doc.skipped[doc.skipped.length - 1] === prevLine) doc.skipped.pop(); prevLine = ''; }
@@ -1725,6 +1733,10 @@ function parseText(txt) {
   }
   if (!doc.title) doc.title = (lines[0] || '카톡').slice(0, 40);
   groups.filter(g => g.got !== g.want).forEach(g => doc.warns.push(`"${g.name}" 줄에는 ${fmt(g.want)}개라고 적혀 있는데, 그 아래를 더하면 ${fmt(g.got)}개예요. 글을 확인해 주세요.`));
+  if (fixes.length) (doc.notes = doc.notes || []).push(`수정 표시 ${fixes.length}곳은 뒤 숫자(수정 후)로 읽었어요: ${fixes.join(', ')}`);
+  { const fm = txt.match(/수정\s*후\s*(?:총\s*)?([\d,]{1,7})\s*(?:개|족|켤레)/);   // "수량 수정후 총 5개" ↔ 읽은 합계
+    const got = doc.rows.reduce((s, r) => s + (+r.qty || 0), 0);
+    if (fm) { const want = +fm[1].replace(/,/g, ''); if (want !== got) doc.warns.push(`글에는 "수정 후 총 ${fmt(want)}개"인데 읽은 합계는 ${fmt(got)}개예요. 글을 확인해 주세요.`); else (doc.notes = doc.notes || []).push(`✓ "수정 후 총 ${fmt(want)}개"와 읽은 합계가 맞아요`); } }
   // 회사 상품에 없는 이름 → 있는 상품이면 고르게 (이름표에 기억)
   doc.learn = [...new Set(doc.rows.filter(r => findProd(r.name) < 0).map(r => r.name))].map(n => ({need: 'p', base: n, opt: '', line: n, qty: doc.rows.filter(r => r.name === n).reduce((s, r) => s + r.qty, 0)}));
   return doc;
