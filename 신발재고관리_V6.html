@@ -2086,6 +2086,7 @@ function gridToRows(aoa, sn, doc) {
   const H = aoa[h].map(t => String(t).trim());
   const nc = H.findIndex(t => /^(품\s*명|상\s*품\s*명?|모\s*델\s*명?)$/.test(t)), cc = H.findIndex(t => /^(색\s*상|컬\s*러|칼\s*라)$/.test(t)), tc = H.findIndex(t => /^합\s*계$/.test(t));
   const sz = H.map((t, j) => isSize(t) ? j : -1).filter(j => j >= 0);
+  const bc = H.findIndex(t => /^비\s*고$/.test(t));   // 12/17
   const num = t => { const v = t.replace(/[,\s]/g, ''); return /^-?\d+$/.test(v) ? +v : null; };
   let name = '', color = '', sum = 0;
   // 12/4 사용자: 패킹리스트 ('구분' 칸에 정박스·솔리드박스·낱족·합계) → 상품마다 '합계' 줄만 읽음, 맨 아래 '총계' 와 맞춰 봄
@@ -2120,6 +2121,12 @@ function gridToRows(aoa, sn, doc) {
     const n = cell(r, nc), c = cc >= 0 ? cell(r, cc) : '';
     const qs = sz.map(j => [H[j], num(cell(r, j))]).filter(([, q]) => q);
     const tot = tc >= 0 ? num(cell(r, tc)) : null;
+    // 12/17 사용자: 사이즈 칸이 없는 사이즈(예: 290)는 비고에 "290/1" → 비고의 사이즈/수량을 더해서 그 줄 합계 칸과 딱 맞을 때만 읽음
+    if (bc >= 0 && (n || c || name) && tot) {
+      const s0 = qs.reduce((a, [, q]) => a + q, 0);
+      const ex = [...cell(r, bc).matchAll(/(?<!\d)(\d{3})\s*[\/:×xX*]\s*(\d{1,4})(?!\d)/g)].map(m => [m[1], +m[2]]).filter(([s2, q]) => isSize(s2) && q > 0 && !qs.some(([s1]) => s1 === s2));
+      if (ex.length && s0 + ex.reduce((a, [, q]) => a + q, 0) === tot) { qs.push(...ex); (doc.notes = doc.notes || []).push(`[${sn}] ${n || name} ${c || color}: 비고 칸 "${cell(r, bc)}"도 읽었어요`); }
+    }
     if (!qs.length) {
       if (!n && !c && tot && tot !== sum) doc.warns.push(`[${sn}] 시트 총합계 ${tot}켤레인데 읽은 수량은 ${sum}켤레예요. 확인해 주세요.`);
       continue;                                                // 빈 줄·안내 문구·총합계 줄
