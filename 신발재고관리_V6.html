@@ -2214,7 +2214,9 @@ function rdNeg(d) {
 }
 function rdNegHtml(d) { const L = rdNeg(d); return L.length ? `<div class="warnbox">⚠ 빼면 마이너스 되는 키엘노엘 칸 ${L.length}개<br>${L.map(x => esc(`${x.n} ${x.c} ${x.s}: 지금 ${fmt(x.cur)} − ${fmt(x.q)} = ${fmt(x.after)}`)).join('<br>')}</div>` : ''; }
 function drawDocs() {
-  const ready = RD.docs.filter(d => !d.warns.length && d.rows.some(r => r.st !== 'err' && r.st !== 'dup' && r.st !== 'newp'));
+  // 12/17 사용자: '숫자를 못 찾은 줄'은 빨간 경고 + 경고 개수에 넣기 (회색 글씨라 놓치고 저장했음 → 502 230 빠짐)
+  RD.docs.forEach(d => { if ((d.skipped || []).length && !d.skipWarned) { d.skipWarned = true; d.warns.push(`못 읽은 줄 ${d.skipped.length}개 — 저장해도 안 들어가요: ${d.skipped.join(' / ')} (색상·사이즈·수량을 넣어 글을 고친 뒤 다시 읽기)`); } });
+  const ready =RD.docs.filter(d => !d.warns.length && d.rows.some(r => r.st !== 'err' && r.st !== 'dup' && r.st !== 'newp'));
   const all = $('rd-all');
   all.classList.toggle('hidden', RD.docs.length < 2);
   all.innerHTML = RD.docs.length < 2 ? '' : `<div class="card pad"><div class="row"><b>서류 ${RD.docs.length}개</b>
@@ -2236,7 +2238,6 @@ function drawDocs() {
         ${d.warns.length ? d.warns.map(w => `<div class="warnbox">⚠ ${esc(w)}</div>`).join('') : (/^(사진|PDF|엑셀)/.test(d.source) && use.length ? '<div class="okbox">✓ 서류에 적힌 합계와 맞아요</div>' : '')}
         <div data-rdneg="${di}">${rdNegHtml(d)}</div>
         <div data-rdprice="${di}">${rdPriceHtml(d)}</div>
-        ${d.skipped.length ? `<div class="muted" style="font-size:12.5px">숫자를 못 찾은 줄: ${d.skipped.map(esc).join(' / ')}</div>` : ''}
         ${nz.length ? `<div class="box" style="margin:8px 0"><b>V6 에 없는 칸 ${nz.length}줄은 안 넣어요</b> (넣을 수량 0): ${nz.map(r => esc(`${r.name} ${r.color} ${r.size}`)).join(', ')}<br><span class="muted">잘못 적은 줄이면 그대로 두세요. 정말 새 칸이면 그 줄의 넣을 수량을 적거나</span> <button class="btn sm" data-rdnew="${di}">새 칸도 서류 수량대로 넣기</button></div>` : ''}
         ${(() => { const L = autoSoList(use); return L.length ? `<div class="okbox">입고로 저장하면 품절 표시 <b>${L.length}칸</b>이 풀려요: ${L.map(x => esc(`${x.p} ${x.c} ${x.s}`)).join(', ')}</div>` : ''; })()}
         ${newp.length ? `<div class="box" style="margin:8px 0"><b>회사 상품에 없는 이름 ${newp.length}개</b> — 있는 상품이면 <b>'있는 상품으로'</b>에서 고르세요 (이 서류에만 적용). 정말 새 상품일 때만 탭을 고르세요. 둘 다 안 고르면 그 줄은 빼요.${newp.map(n => `<div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px"><b style="min-width:120px">${esc(n)}</b>${PQ_IN}<select data-rdmap="${di}|${esc(n)}"><option value="">있는 상품으로…</option>${pqOpts()}</select><span class="muted">또는 새 상품 탭</span><select data-rdnp="${di}|${esc(n)}"><option value="">(안 넣음)</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select><span data-rdnpw="${di}|${esc(n)}" style="color:var(--bad);font-size:12.5px"></span></div>`).join('')}</div>` : ''}
