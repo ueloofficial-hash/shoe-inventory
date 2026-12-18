@@ -1900,7 +1900,10 @@ function classify(rows) {
       { const bc = s => compact(s).replace(/\(.*?\)|[남여]/g, ''), want = bc(c ? c.color : r.color), hasZ = x => (x.sizes || []).some(z => norm(z.size) === norm(r.size));
         if (want && !(c && hasZ(c))) { const sib = (p.colors || []).filter(x => bc(x.color) === want && hasZ(x)); if (sib.length === 1) { if (!r.color0) r.color0 = r.color; r.color = sib[0].color; c = sib[0]; } } }
       if (!c) { r.st = 'newc'; r.msg = `새 색상 (지금: ${(p.colors || []).map(x => x.color).join(', ')})`; }
-      else { const z = (c.sizes || []).find(x => norm(x.size) === norm(r.size)); if (!z) { r.st = 'news'; r.msg = '새 사이즈 칸'; } else r.cur = Number(z.stock) || 0; if (r.size0 && r.st === 'ok') r.msg = `${r.size0} 주문 → ${r.size} 칸에서`; }
+      else { let z = (c.sizes || []).find(x => norm(x.size) === norm(r.size));
+        // 12/18 사용자: 0451 처럼 '240/245' 묶음 칸 → 240 이나 245 는 그 칸으로 (딱 하나일 때만, 출고 계산 find_cell 과 같음)
+        if (!z && /^\d{3}$/.test(norm(r.size))) { const zz = (c.sizes || []).filter(x => String(x.size).includes('/') && String(x.size).split('/').map(t => t.trim()).includes(norm(r.size))); if (zz.length === 1) { z = zz[0]; if (!r.size0) r.size0 = r.size; r.size = z.size; } }
+        if (!z) { r.st = 'news'; r.msg = '새 사이즈 칸'; } else r.cur = Number(z.stock) || 0; if (r.size0 && r.st === 'ok') r.msg = `${r.size0} 주문 → ${r.size} 칸에서`; }
     }
     const k = key(r.name, r.color, r.size);
     if (seen.has(k)) { seen.get(k).qty += r.qty; r.st = 'dup'; r.msg = '위 줄과 같은 칸 → 합침'; } else seen.set(k, r);
