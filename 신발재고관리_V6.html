@@ -1636,6 +1636,16 @@ function parseText(txt) {
     if (+dm[2] >= 1 && +dm[2] <= 12 && +dm[3] >= 1 && +dm[3] <= 31) { doc.date = `${dm[1] ? '20' + dm[1] : new Date().getFullYear()}-${pad2(dm[2])}-${pad2(dm[3])}`; break; }
   }
   const names = S.inv.map(p => ({p, ks: [...new Set([compact(p.name), compact(String(p.name).replace(/\(.*?\)/g, ''))])].filter(Boolean)}));
+  { // 12/18 사용자: 괄호 안 이름으로도 읽음 (7009 = 투반도(7009), 시그널 = 아치지압(시그널)) — 한 상품에만 있고, 그 이름의 상품이 따로 없을 때만. 실리콘·겨울처럼 흔한 말은 안 씀
+    const PX = new Set(['실리콘', '겨울']), cnt = {}, inn = p => [...String(p.name).matchAll(/\(([^()]*)\)/g)].map(m => compact(m[1])).filter(k => k.length >= 2 && !PX.has(k));
+    S.inv.forEach(p => inn(p).forEach(k => cnt[k] = (cnt[k] || 0) + 1));
+    S.inv.forEach(p => inn(p).forEach(k => { if (cnt[k] === 1 && findProd(k) < 0) names.push({p, ks: [k]}); }));
+    // 12/18 사용자: 이름 끝 말이 색상 칸인 상품 (보테가 슬리퍼 = 중굽·상굽·슬리퍼 칸) → "보테가 중굽" 도 읽고, "보테가슬리퍼" 만 쓰면 '슬리퍼' 칸 (출고 매칭규칙: 굽 표시 없으면 슬리퍼 칸)
+    S.inv.forEach(p => { const w = String(p.name).trim().split(/\s+/), last = w.length > 1 && (p.colors || []).find(c => compact(c.color) === compact(w[w.length - 1]));
+      if (!last) return; const front = compact(w.slice(0, -1).join(' '));
+      const base = names.find(n => n.p === p && n.ks.length === 1 && n.ks[0] === compact(p.name)); if (base) base.c = last.color;
+      if (front.length >= 2 && findProd(front) < 0) names.push({p, ks: [front]}); });
+  }
   // 이름표의 줄임말 (12/1: 비스크 = 킹비스크, 031중굽 = 보테가 슬리퍼 중굽 …) — 색상이 정해진 것은 그 색상
   Object.values(NM.name).forEach(e => { const pi = e.p === '제외' ? -1 : findProd(e.p); if (pi >= 0 && compact(e.n)) names.push({p: S.inv[pi], ks: [compact(e.n)], c: e.c || ''}); });
   // 12/4 사용자: 줄임 이름 (출고 매칭규칙과 같음) — 그 이름의 상품이 따로 없을 때만
@@ -1716,8 +1726,11 @@ function parseText(txt) {
       }
       if (!doc.title) doc.title = line.slice(0, 40); else doc.skipped.push(line); continue;
     }
+    let head = line.slice(0, all[0].index).replace(/[,·]/g, ' ').trim();
+    // 12/18 사용자: "비스크 블랙" 다음 줄 "260/1 270/1" → 사이즈 줄 앞에 이름이 없으면 바로 윗줄을 상품명으로 읽음
+    if (!head && prevLine) { head = prevLine.replace(/[,·]/g, ' ').trim(); if (doc.skipped[doc.skipped.length - 1] === prevLine) doc.skipped.pop(); }
     prevLine = '';
-    const head = line.slice(0, all[0].index).replace(/[,·]/g, ' ').trim(), hc = compact(head);
+    const hc = compact(head);
     pickHead(head, hc);
     if (!cur) { doc.skipped.push(line + '  ← 상품명을 못 찾음'); continue; }
     for (const m of all) { doc.rows.push({name: norm(cur.name), color: curColor, size: m[1].toUpperCase(), qty: +m[2]}); if (grp) grp.got += +m[2]; }
