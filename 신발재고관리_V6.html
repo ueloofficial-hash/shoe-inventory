@@ -1704,8 +1704,16 @@ function parseText(txt) {
         [cur, curColor] = keep;
       }
       const gm = line.match(/^(.*?\S)\s+(\d{1,5})\s*(?:개|족|켤레)\s*$/);
+      if (gm && doc.title && /^(?:총|합계|전체|수량)/.test(gm[1].trim())) { if (!/수정\s*후/.test(line) && doc.totalSaid == null) doc.totalSaid = +gm[2]; prevLine = ''; continue; }   // 12/18: "총 4개" 는 상품 묶음 아님
       if (gm) { grp = {name: gm[1], want: +gm[2], got: 0}; groups.push(grp); cur = null; curColor = ''; if (!doc.title) doc.title = line.slice(0, 40); prevLine = ''; continue; }
       prevLine = line;
+      if (doc.title) {   // 12/18 사용자: "총 4개 입니다." 줄 → 합계 비교만, 업체 이름만 있는 줄("u2r") → 못 읽은 줄로 안 셈
+        const tm = line.match(/(?:^|\s)(?:총|합계|전체)\s*(?:수량)?\s*[:：]?\s*([\d,]{1,7})\s*(?:개|족|켤레)/);
+        if (tm) { if (!/수정\s*후/.test(line) && doc.totalSaid == null) doc.totalSaid = +tm[1].replace(/,/g, ''); continue; }
+        const lc = compact(line).replace(/[^0-9a-z가-힣]/g, '');
+        const sups = new Set(['lch', 'u2r', '신흥', '썬코리아', '유니스타', '한성무역', '스타포스', '키엘노엘', ...prItems().map(x => compact(x.sup || '').replace(/[^0-9a-z가-힣]/g, ''))].filter(Boolean));
+        if (sups.has(lc)) continue;
+      }
       if (!doc.title) doc.title = line.slice(0, 40); else doc.skipped.push(line); continue;
     }
     prevLine = '';
@@ -1740,7 +1748,8 @@ function parseText(txt) {
   if (fixes.length) (doc.notes = doc.notes || []).push(`수정 표시 ${fixes.length}곳은 뒤 숫자(수정 후)로 읽었어요: ${fixes.join(', ')}`);
   { const fm = txt.match(/수정\s*후\s*(?:총\s*)?([\d,]{1,7})\s*(?:개|족|켤레)/);   // "수량 수정후 총 5개" ↔ 읽은 합계
     const got = doc.rows.reduce((s, r) => s + (+r.qty || 0), 0);
-    if (fm) { const want = +fm[1].replace(/,/g, ''); if (want !== got) doc.warns.push(`글에는 "수정 후 총 ${fmt(want)}개"인데 읽은 합계는 ${fmt(got)}개예요. 글을 확인해 주세요.`); else (doc.notes = doc.notes || []).push(`✓ "수정 후 총 ${fmt(want)}개"와 읽은 합계가 맞아요`); } }
+    if (fm) { const want = +fm[1].replace(/,/g, ''); if (want !== got) doc.warns.push(`글에는 "수정 후 총 ${fmt(want)}개"인데 읽은 합계는 ${fmt(got)}개예요. 글을 확인해 주세요.`); else (doc.notes = doc.notes || []).push(`✓ "수정 후 총 ${fmt(want)}개"와 읽은 합계가 맞아요`); }
+    else if (doc.totalSaid != null) { const want = doc.totalSaid; if (want !== got) doc.warns.push(`글에는 "총 ${fmt(want)}개"인데 읽은 합계는 ${fmt(got)}개예요. 글을 확인해 주세요.`); else (doc.notes = doc.notes || []).push(`✓ "총 ${fmt(want)}개"와 읽은 합계가 맞아요`); } }
   // 회사 상품에 없는 이름 → 있는 상품이면 고르게 (이름표에 기억)
   doc.learn = [...new Set(doc.rows.filter(r => findProd(r.name) < 0).map(r => r.name))].map(n => ({need: 'p', base: n, opt: '', line: n, qty: doc.rows.filter(r => r.name === n).reduce((s, r) => s + r.qty, 0)}));
   return doc;
