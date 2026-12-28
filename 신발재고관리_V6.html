@@ -321,6 +321,7 @@ dialog::backdrop{background:rgba(10,12,16,.45)}
       </div>
       <div id="rd-all" class="hidden"></div>
       <div id="rd-out"></div>
+      <div id="rd-saved"></div>
     </div>
     <div id="recv-plan" class="hidden"></div>
     <div id="recv-bulk" class="hidden">
@@ -2238,7 +2239,29 @@ function rdNeg(d) {
     .map(({r, q, i}) => ({n: dname(S.inv[i]), c: r.color, s: r.size, cur: r.cur, q, after: r.cur - q}));
 }
 function rdNegHtml(d) { const L = rdNeg(d); return L.length ? `<div class="warnbox">⚠ 빼면 마이너스 되는 키엘노엘 칸 ${L.length}개<br>${L.map(x => esc(`${x.n} ${x.c} ${x.s}: 지금 ${fmt(x.cur)} − ${fmt(x.q)} = ${fmt(x.after)}`)).join('<br>')}</div>` : ''; }
+/* 12/28 사용자: LCH 주문서를 저장해도 명세서가 계속 보이게 — 저장한 명세서는 [닫기] 누를 때까지 아래에 남김 (보기만, 재고·장부에 영향 없음) */
+const SAVED = [];
+function lchStmtHtml(x) {
+  const items = Object.values(x.items || []), miss = Object.values(x.miss || []);
+  const isum = items.reduce((s, r) => s + (r.a || 0), 0);
+  return `<div class="tbox" style="max-height:none"><table class="t"><tr><th>상품</th><th style="text-align:right">켤레</th><th style="text-align:right">단가</th><th style="text-align:right">금액</th></tr>
+    ${items.map(r => `<tr><td>${esc(r.n)}</td><td class="num">${fmt(r.q)}</td><td class="num">${r.u == null ? '<span style="color:var(--bad)">없음</span>' : fmt(r.u)}</td><td class="num">${r.u == null ? '' : fmt(r.a)}</td></tr>`).join('')}</table></div>
+    <div style="margin-top:6px">${fmt(x.pairs || 0)}켤레 · 소계 <b>${fmt(x.sub)}</b> + 부가세 <b>${fmt(x.vat)}</b> + 전잔액 <b>${fmt(x.prev || 0)}</b> = <b style="font-size:16px">합계 ${fmt(lchTot(x))}원</b></div>
+    ${isum !== Number(x.sub) ? '<div class="muted">장부에서 고친 금액이라 상품별 합과 소계가 달라요.</div>' : ''}
+    ${miss.length ? `<div style="color:var(--bad)">⚠ 금액에 안 들어간 상품: ${esc(miss.join(', '))}</div>` : ''}`;
+}
+function drawSaved() {
+  const box = $('rd-saved'); if (!box) return;
+  box.innerHTML = RDK !== '입고' ? '' : SAVED.map((x, i) => `<div class="card"><div class="chead"><span class="pill good">✅ 저장 완료</span><span class="pname">${esc(x.title)}</span><span class="muted">${esc(x.day)}</span>
+    <span style="margin-left:auto"></span><button class="btn sm" data-stclose="${i}">닫기</button></div><div class="pad">${x.dup ? '<div class="warnbox">이 서류는 LCH 장부에 이미 있어서 장부에는 새로 안 넣었어요.</div>' : ''}${lchStmtHtml(x)}</div></div>`).join('');
+}
+document.addEventListener('click', e => {
+  const c = e.target.closest('[data-stclose]'); if (c) { SAVED.splice(+c.dataset.stclose, 1); drawSaved(); return; }
+  const v = e.target.closest('[data-lchv]'); if (!v) return;
+  const x = (((S.lch || {})['거래']) || {})[v.dataset.lchv]; if (x) confirmBox(`LCH 명세서 · ${x.day} ${x.title || ''}`, lchStmtHtml(x), '닫기');
+});
 function drawDocs() {
+  drawSaved();
   // 12/17 사용자: '숫자를 못 찾은 줄'은 빨간 경고 + 경고 개수에 넣기 (회색 글씨라 놓치고 저장했음 → 502 230 빠짐)
   RD.docs.forEach(d => { if ((d.skipped || []).length && !d.skipWarned) { d.skipWarned = true; d.warns.push(`못 읽은 줄 ${d.skipped.length}개 — 저장해도 안 들어가요: ${d.skipped.join(' / ')} (색상·사이즈·수량을 넣어 글을 고친 뒤 다시 읽기)`); } });
   const ready =RD.docs.filter(d => !d.warns.length && d.rows.some(r => r.st !== 'err' && r.st !== 'dup' && r.st !== 'newp'));
@@ -3370,7 +3393,7 @@ function lchDraw() {
     <div class="tbox" style="max-height:320px"><table class="t"><tr><th>날짜</th><th>서류</th><th style="text-align:right">전잔액</th><th style="text-align:right">소계</th><th style="text-align:right">부가세</th><th style="text-align:right">합계</th><th></th></tr>
     ${rows.map(x => `<tr><td>${esc(x.day)}</td><td>${esc(x.title || 'LCH 주문서')}${x.memo ? ` <span class="muted">${esc(x.memo)}</span>` : ''}${(x.miss || []).length ? ` <span style="color:var(--bad)" title="${esc(x.miss.join(', '))}">가격 없음 ${x.miss.length}</span>` : ''}</td>
       <td class="num">${fmt(x.prev || 0)}</td><td class="num">${fmt(x.sub)}</td><td class="num">${fmt(x.vat)}</td><td class="num"><b>${fmt(x.tot)}</b></td>
-      <td><button class="btn sm" data-lch="${esc(x.k)}">고치기</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">아직 없어요. 입고 탭에서 LCH 주문서를 저장하면 생겨요.</td></tr>'}
+      <td style="white-space:nowrap">${x.items ? `<button class="btn sm" data-lchv="${esc(x.k)}">명세서 보기</button> ` : ''}<button class="btn sm" data-lch="${esc(x.k)}">고치기</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">아직 없어요. 입고 탭에서 LCH 주문서를 저장하면 생겨요.</td></tr>'}
     </table></div></div>`;
 }
 async function lchRecord(d, title) {   // 입고 저장 뒤 부름 — 실패해도 재고는 이미 저장됨 (토스트만)
@@ -3379,7 +3402,9 @@ async function lchRecord(d, title) {   // 입고 저장 뒤 부름 — 실패해
     const key = d.fp ? 'f' + String(d.fp).replace(/[.#$\[\]\/]/g, '_') : 'p' + uid();
     const vat = Math.round(pc.sum * 0.1), prev = d.lchPrev !== undefined ? Number(d.lchPrev) || 0 : lchState().bal;
     const rec = {day: today(), title, prev, sub: pc.sum, vat, pairs: pc.rows.reduce((s, x) => s + x.qty, 0), miss: pc.miss.concat(pc.many).map(x => `${x.name} ${x.qty}켤레`), at: Date.now(), by: S.user.email || ''};
+    rec.items = pc.rows.map(x => ({n: x.name, q: x.qty, u: x.unit, a: x.amt}));   // 12/28: 명세서 다시 보기용 상품별 내역
     const res = await db.ref(`${PATH.lch}/거래/${key}`).transaction(o => o ? undefined : rec);
+    SAVED.unshift(Object.assign({dup: !res.committed}, rec)); drawSaved();
     if (!res.committed) { toast('LCH 장부: 이 서류는 이미 들어가 있어요', true); return; }
     toast(`LCH 장부: 합계 ${fmt(lchTot(rec))}원${rec.miss.length ? ` · 가격 없음 ${rec.miss.length}` : ''}`, !!rec.miss.length);
   } catch (e) { console.warn('LCH 장부', e); toast('LCH 장부에 못 넣었어요. 가격 탭 장부를 확인해 주세요', true); }
