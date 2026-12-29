@@ -476,7 +476,7 @@ const firebaseConfig = {
 const ROOT = window.__V6_ROOT !== undefined ? window.__V6_ROOT : 'V6/';
 // 실시간 연결 (11/20): V5 원본 재고를 그대로 보여 줌. V6 에서는 원본에 절대 안 씀 (보기 전용)
 const LIVE = {on: window.__V6_LIVE !== undefined ? !!window.__V6_LIVE : false};   // 11/23 사장님: V5 말고 V6 자체 재고(V6/inventory)로
-const PATH = {inv: LIVE.on ? 'inventory' : ROOT + 'inventory', so: LIVE.on ? '품절표시' : ROOT + '품절표시', log: ROOT + '재고기록', sales: ROOT + '판매요약', plan: ROOT + '입고예정', cfg: ROOT + '설정', seen: ROOT + '읽은서류', chk: ROOT + '서류체크', nm: ROOT + '이름표', price: ROOT + '가격', lch: ROOT + 'LCH장부', bak: ROOT + '백업', bakIdx: ROOT + '백업목록'};
+const PATH = {inv: LIVE.on ? 'inventory' : ROOT + 'inventory', so: LIVE.on ? '품절표시' : ROOT + '품절표시', log: ROOT + '재고기록', sales: ROOT + '판매요약', past: ROOT + '판매과거', plan: ROOT + '입고예정', cfg: ROOT + '설정', seen: ROOT + '읽은서류', chk: ROOT + '서류체크', nm: ROOT + '이름표', price: ROOT + '가격', lch: ROOT + 'LCH장부', bak: ROOT + '백업', bakIdx: ROOT + '백업목록'};
 const AI_MODEL = 'claude-opus-5-5';
 const SDK_URL = 'https://esm.sh/@anthropic-ai/sdk@1.11.0';
 firebase.initializeApp(firebaseConfig);
@@ -1388,7 +1388,7 @@ function renderLog() {
 function salesUi() {
   const el = $('sales-box'); if (!el || el.dataset.on) return; el.dataset.on = '1';
   const d0 = new Date(); d0.setDate(d0.getDate() - 30);
-  el.innerHTML = `<b>📈 기간 판매 조회</b> <span class="muted">상품 하나의 기간 출고를 색상·사이즈별로 더해요 (기록은 안 지워져서 1년 뒤에도 볼 수 있어요)</span>
+  el.innerHTML = `<b>📈 기간 판매 조회</b> <span class="muted">상품 하나의 기간 출고를 색상·사이즈별로 더해요 (12/8까지는 구글시트 기록, 그 뒤는 V6 기록)</span>
     <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px">
       <input class="inp" id="sl-p" list="sl-pl" placeholder="상품 (예: 707)" style="width:160px"><datalist id="sl-pl"></datalist>
       <input type="date" class="inp" id="sl-a" value="${d0.toISOString().slice(0, 10)}"> ~ <input type="date" class="inp" id="sl-b" value="${today()}">
@@ -1396,33 +1396,53 @@ function salesUi() {
     <div id="sl-out" style="margin-top:8px"></div>`;
   $('sl-pl').innerHTML = S.inv.filter(p => p && !p.hidden).map(p => `<option value="${esc(norm(p.name))}">`).join('');
   $('sl-go').onclick = salesRun;
+  pastInfo().then(info => { if (!info) return; const have = new Set(S.inv.filter(p => p && !p.hidden).map(p => hnorm(p.name)));
+    $('sl-pl').insertAdjacentHTML('beforeend', Object.values(info.names || {}).filter(n => !have.has(n)).map(n => `<option value="${esc(n)}">`).join('')); }).catch(() => {});
 }
 const SL = {r: null};
+/* 12/29 사용자: 구글시트 과거 판매를 V6/판매과거 에 저장 (info = {end, from, names}, months/{YYYY-MM} = {날짜: {모델|색상|사이즈: [택배, 로켓·그로스]}} 글자). 재고·재고기록은 안 바꿈 */
+const hnorm = s => String(s ?? '').replace(/\s+/g, '').toUpperCase();
+let PAST = null;
+async function pastInfo() { if (!PAST) PAST = (await db.ref(`${PATH.past}/info`).once('value')).val(); return PAST; }
 async function salesRun() {
   const pn = norm($('sl-p').value), a = $('sl-a').value, b = $('sl-b').value, out = $('sl-out');
-  const pi = findProd(pn);
-  if (pi < 0) { toast('상품 이름을 확인해 주세요 (목록에서 고르기)', true); return; }
+  let info = null;
+  try { info = await pastInfo(); } catch (e) { toast('과거 판매 기록을 못 읽었어요: ' + e.message, true); return; }
+  const pi = findProd(pn), hp = hnorm(pn);
+  if (pi < 0 && !(info && Object.values(info.names || {}).includes(hp))) { toast('상품 이름을 확인해 주세요 (목록에서 고르기)', true); return; }
   if (!a || !b || a > b) { toast('기간을 확인해 주세요', true); return; }
-  const days = []; for (let t = new Date(a + 'T00:00:00'); ; t.setDate(t.getDate() + 1)) { const k = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; if (k > b) break; days.push(k); }
-  if (days.length > 800) { toast('기간은 2년 이내로 골라 주세요', true); return; }
-  const P = norm(S.inv[pi].name); out.innerHTML = `<span class="muted">기록 ${days.length}일치 읽는 중…</span>`;
-  const cell = {}, byDay = {}; let tot = 0;
-  for (let i = 0; i < days.length; i += 20) {
-    const part = days.slice(i, i + 20);
-    const vs = await Promise.all(part.map(d => db.ref(`${PATH.log}/${d}`).once('value').then(s => s.val() || {}).catch(() => ({}))));
-    vs.forEach((v, j) => Object.values(v).forEach(r => {
-      if (!r || nkey(r.product) !== nkey(P)) return;
-      const isOut = r.type === '출고' || (r.type === '수정' && String(r.memo || '').includes('출고 반영 되돌림'));
-      if (!isOut) return;
-      const q = -(Number(r.delta) || 0); if (!q) return;
-      const k = norm(r.color) + '|' + norm(r.size); cell[k] = (cell[k] || 0) + q; byDay[part[j]] = (byDay[part[j]] || 0) + q; tot += q;
-    }));
-  }
+  const P = pi >= 0 ? norm(S.inv[pi].name) : hp, H = hnorm(P), end = info ? info.end : '';
+  // 색상·사이즈 표기는 V6 상품에 있는 것을 먼저 씀 (시트와 띄어쓰기·대소문자만 다른 칸을 하나로)
+  const lab = {c: {}, z: {}}, seen = (m, v) => m[hnorm(v)] || (m[hnorm(v)] = norm(v));
+  if (pi >= 0) (S.inv[pi].colors || []).forEach(c => { seen(lab.c, c.color); (c.sizes || []).forEach(z => seen(lab.z, z.size)); });
+  const cell = {}, byDay = {}; let tot = 0, mall = 0, jet = 0;
+  const add = (day, color, size, m, j) => { if (!m && !j) return; const k = seen(lab.c, color) + '|' + seen(lab.z, size); cell[k] = (cell[k] || 0) + m + j; byDay[day] = (byDay[day] || 0) + m + j; mall += m; jet += j; tot += m + j; };
+  out.innerHTML = '<span class="muted">기록 읽는 중…</span>';
+  try {
+    if (info && a <= end) {   // 1) 구글시트에서 옮긴 과거 기록
+      const ms = []; for (let y = +a.slice(0, 4), m = +a.slice(5, 7); ; m === 12 ? (y++, m = 1) : m++) { const k = `${y}-${String(m).padStart(2, '0')}`; if (k > (b < end ? b : end).slice(0, 7)) break; if (k >= info.from) ms.push(k); }
+      const vs = await Promise.all(ms.map(k => db.ref(`${PATH.past}/months/${k}`).once('value').then(s => JSON.parse(s.val() || '{}'))));
+      vs.forEach(v => Object.entries(v).forEach(([day, o]) => { if (day < a || day > b || day > end) return;
+        Object.entries(o).forEach(([key, q]) => { const [p, c, z] = key.split('|'); if (p === H) add(day, c, z, q[0], q[1]); }); }));
+    }
+    const days = [];          // 2) 그 뒤는 V6 재고기록
+    for (let t = new Date((end && a <= end ? end : a) + 'T00:00:00'); ; t.setDate(t.getDate() + 1)) { const k = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; if (k > b || k > today()) break; if (k > end && k >= a) days.push(k); }
+    for (let i = 0; i < days.length; i += 20) {
+      const part = days.slice(i, i + 20);
+      const vs = await Promise.all(part.map(d => db.ref(`${PATH.log}/${d}`).once('value').then(s => s.val() || {})));
+      vs.forEach((v, j) => Object.values(v).forEach(r => {
+        if (!r || hnorm(r.product) !== H) return;
+        const isOut = r.type === '출고' || (r.type === '수정' && String(r.memo || '').includes('출고 반영 되돌림'));
+        if (!isOut) return;
+        const q = -(Number(r.delta) || 0), isJet = /제트|로켓|그로스/.test(r.memo || '');
+        add(part[j], r.color, r.size, isJet ? 0 : q, isJet ? q : 0);
+      }));
+    }
+  } catch (e) { out.innerHTML = `<div class="muted">기록을 다 못 읽었어요 (${esc(e.message)}). 다시 눌러 주세요</div>`; return; }
   const colors = [...new Set(Object.keys(cell).map(k => k.split('|')[0]))], sizes = [...new Set(Object.keys(cell).map(k => k.split('|')[1]))].sort((x, y) => sizeRank(x) - sizeRank(y));
   SL.r = {P, a, b, cell, byDay, tot, colors, sizes};
-  const pre = !(S.cfg && S.cfg['전환일']) || a < S.cfg['전환일'];
-  out.innerHTML = `<div class="sumline"><span><b>${esc(P)}</b> ${esc(a)} ~ ${esc(b)}</span><span>출고 합계 <b>${fmt(tot)}</b>켤레</span><span>팔린 날 <b>${Object.keys(byDay).length}</b>일</span></div>
-    ${pre ? `<div class="box" style="margin:6px 0;font-size:12.5px">아직 V6 로 완전히 바꾸기 전(연습 기간) 기록이 들어 있으면 연습으로 뺀 출고가 섞여 있을 수 있어요. 그 전 판매는 구글시트 날짜 칸을 참고하세요.</div>` : ''}
+  out.innerHTML = `<div class="sumline"><span><b>${esc(P)}</b> ${esc(a)} ~ ${esc(b)}</span><span>출고 합계 <b>${fmt(tot)}</b>켤레</span><span>(택배 <b>${fmt(mall)}</b> · 로켓·그로스 <b>${fmt(jet)}</b>)</span><span>팔린 날 <b>${Object.keys(byDay).length}</b>일</span></div>
+    ${info && a < '2024-10-01' ? `<div class="box" style="margin:6px 0;font-size:12.5px">2024년 10월 전의 시트 기록은 빠진 달이 있거나 여러 날 합계가 한 날짜에 몰려 있어요.</div>` : ''}
     ${tot ? `<div class="tbox"><table class="t"><tr><th>색상＼사이즈</th>${sizes.map(z => `<th style="text-align:right">${esc(z)}</th>`).join('')}<th style="text-align:right">합계</th></tr>
       ${colors.map(c => `<tr><td><b>${esc(c)}</b></td>${sizes.map(z => `<td class="num">${cell[c + '|' + z] ? fmt(cell[c + '|' + z]) : ''}</td>`).join('')}<td class="num"><b>${fmt(sizes.reduce((s, z) => s + (cell[c + '|' + z] || 0), 0))}</b></td></tr>`).join('')}
       <tr><td><b>합계</b></td>${sizes.map(z => `<td class="num"><b>${fmt(colors.reduce((s, c) => s + (cell[c + '|' + z] || 0), 0))}</b></td>`).join('')}<td class="num"><b>${fmt(tot)}</b></td></tr></table></div>
