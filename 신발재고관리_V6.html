@@ -157,6 +157,7 @@ table.g th.col{text-align:left;padding-left:6px;position:sticky;left:0;backgroun
 table.g td.cname{font-weight:700;white-space:nowrap;padding:0 8px 0 6px;position:sticky;left:0;background:var(--card);z-index:1;font-size:13px}
 td.c{min-width:52px;height:46px;border-radius:8px;text-align:center;cursor:pointer;border:1px solid var(--line);background:var(--ok);color:var(--ok-ink);padding:2px 3px;vertical-align:middle}
 td.c:hover{outline:2px solid var(--brand)}
+td.csum{min-width:60px;text-align:center;font-size:17px;font-weight:800;font-variant-numeric:tabular-nums;border-radius:8px;border:2px solid var(--brand);background:var(--card);padding:2px 6px}
 td.c .n{font-size:16px;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums}
 td.c .d{font-size:10.5px;opacity:.85;line-height:1.1;margin-top:2px;white-space:nowrap}
 td.c.low{background:var(--low);color:var(--low-ink);border-color:var(--low-bd)}
@@ -904,7 +905,7 @@ function cardHtml({p, s}) {
       const i = cellInfo(p.name, c.color, z), dim = st && !st(i.lv) ? ' dim' : '';
       const sl = SEL.on ? (i.so ? (SEL.m[key(p.name, c.color, sz)] ? ' pick sel' : ' pick') : ' nopick') : sop ? (i.so ? ' nopick' : SOP.m[key(p.name, c.color, sz)] ? ' pick sel' : ' pick') : '';   // 12/4: 골라서 품절 해제 · 12/10: 칸칸이 품절 표시
       return `<td class="c ${i.lv}${dim}${sl}" data-cell="${pi}" data-color="${esc(c.color)}" data-size="${esc(sz)}"><div class="n">${fmt(i.stock)}</div><div class="d">${esc(cellText(i))}</div>${i.plan ? `<span class="pl">예정 +${fmt(i.plan)}</span>` : ''}${todayCell(key(p.name, c.color, sz))}</td>`;
-    }).join('') + '</tr>';
+    }).join('') + `<td class="csum">${fmt(sizes.reduce((t, sz) => t + (by[sz] ? Number(cellInfo(p.name, c.color, by[sz]).stock) || 0 : 0), 0))}</td></tr>`;   // 12/29 사용자: 색상별 합계
   }).join('');
   const b = s.cnt, co = ccOf(p);
   const badges = [co.all ? `<span class="badge ccb">✅ 조사 끝</span>` : '', b.neg && `<span class="badge neg">마이너스 ${b.neg}</span>`, b.zero && `<span class="badge zero">팔리는데 0 ${b.zero}</span>`,
@@ -913,7 +914,7 @@ function cardHtml({p, s}) {
   return `<section class="card${co.all ? ' ccdone' : ''}" data-pn="${esc(norm(p.name))}"><div class="chead">${grip}<span class="pname">${esc(dn)}</span>${dn !== norm(p.name) ? `<span class="orig">(${esc(norm(p.name))})</span>` : ''}<button class="ren" data-rename="${pi}" title="화면에 보이는 이름 고치기">✏️</button><span class="cat">${esc(p.cat || '기타')}</span>${badges}
     <div class="stats"><span>재고 <b>${fmt(s.total)}</b></span><span>2주 판매 <b>${fmt(s.sold)}</b></span>${(t => (t.out ? `<span>오늘 출고 <b style="color:${t.out < 0 ? '#d32f2f' : '#777'}">${sgn(t.out)}</b></span>` : '') + (t.inn ? `<span>오늘 입고 <b style="color:${t.inn < 0 ? '#d32f2f' : '#1565c0'}">${sgn(t.inn)}</b></span>` : ''))(todayOf(p))}
     ${SEL.on && soCells(p).length ? `<button class="btn sm" data-selp="${pi}">이 상품 품절 전부 선택</button>` : ''}<button class="btn sm" data-count="${pi}">재고조사</button><button class="btn sm" data-recv="${pi}">입고</button>${SEL.on ? '' : `<button class="btn sm${sop ? ' pri' : ''}" data-sop="${pi}" title="이 상품에서 품절할 칸을 여러 개 골라 한 번에 표시해요">${sop ? '✖ 품절 고르기 그만' : '품절'}</button>`}</div></div>${sop ? sopBar(p, pi) : ''}
-    <div class="mx"><table class="g"><thead><tr><th class="col">색상＼사이즈</th>${sizes.map(z => `<th>${esc(z)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div></section>`;
+    <div class="mx"><table class="g"><thead><tr><th class="col">색상＼사이즈</th>${sizes.map(z => `<th>${esc(z)}</th>`).join('')}<th>합계</th></tr></thead><tbody>${body}</tbody></table></div></section>`;
 }
 
 /* ════════ 칸 상세: 입고 + / 출고 − / 수량 고치기 / 품절 표시 ════════ */
