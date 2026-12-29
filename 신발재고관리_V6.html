@@ -2241,13 +2241,15 @@ async function readGo() {
   const fps = {};
   RD.docs.forEach(d => {
     if (!d.rows.length) return;
-    d.fp = docFp(d);
+    d.fp = d.fp0 = docFp(d);
     const old = S.seen[d.fp];
     if (old) d.warns.unshift(`이미 저장한 서류 같아요 (${new Date(old.at).toLocaleDateString('ko-KR')} ${new Date(old.at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute: '2-digit', hour12: false})} ${(old.by || '').split('@')[0]} · ${old.kind || ''}). 두 번 넣지 않게 확인하세요.`);
     if (fps[d.fp]) d.warns.unshift(`이번에 올린 사진 중 "${fps[d.fp]}"과(와) 내용이 같아요 (같은 사진 두 번?).`);
     else fps[d.fp] = d.title;
   });
   drawDocs();
+  const AG = RD.docs.filter(d => d.rows.length && seenOld(d));   // 12/29 사용자: 이미 넣은 서류면 읽자마자 강하게 경고
+  if (AG.length) await confirmBox(`⛔ 이미 재고에 넣은 서류 ${AG.length}개`, AG.map(d => againHtml(d, seenOld(d))).join('') + '<p class="muted">잘못 고른 파일이면 저장하지 말고 지우세요.</p>', '알겠어요', true);
   const NG = RD.docs.flatMap(d => rdNeg(d));   // 12/14 사용자: 읽은 뒤 키엘노엘 칸이 마이너스 되면 경고 창
   if (NG.length) confirmBox(`⚠ 빼면 마이너스 되는 칸 ${NG.length}개 — 확인해 주세요`, `<div class="warnbox" style="margin:0">${NG.map(x => esc(`${x.n} ${x.c} ${x.s}: 지금 ${fmt(x.cur)} − ${fmt(x.q)} = ${fmt(x.after)}`)).join('<br>')}</div><p class="muted" style="margin-top:8px">키엘노엘 탭만 봐요. 저장은 막지 않아요. 틀린 줄이면 '넣을 수량'을 고치세요.</p>`, '확인');
 }
@@ -2468,12 +2470,21 @@ async function storeDoc(x) {   // 확인창 없이 저장 (확인은 부르는 �
   }
   if (ck) await chkMark(today(), ck.k, {title, kind});
   if (d.fp) await db.ref(PATH.seen + '/' + d.fp).set({at: Date.now(), by: S.user.email || '', kind, title});
+  if (d.fp0 && d.fp0 !== d.fp) await db.ref(PATH.seen + '/' + d.fp0).set({at: Date.now(), by: S.user.email || '', kind, title});   // 12/29 상품을 골라 고친 서류도 다시 읽으면 알아보게
   return true;
+}
+// 12/29 사용자: "두번 넣으면 강력하게 경고해줘. 한번 재고 뺀거라고" — 같은 서류(내용 같음)를 또 저장하려 하면 빨간 창 하나 더
+function seenOld(d) { const o = S.seen[d.fp] || S.seen[d.fp0]; return o && o.kind !== '예정' ? o : null; }   // '예정' 저장은 재고가 안 바뀐 것이라 뺌
+function againHtml(d, o) {
+  const w = new Date(o.at), t = `${w.getMonth() + 1}/${w.getDate()} ${w.toTimeString().slice(0, 5)}`;
+  return `<div style="border:3px solid #c00;background:#fff0f0;border-radius:10px;padding:12px 14px;margin:0 0 10px"><div style="font-size:19px;font-weight:800;color:#c00">${o.kind === '출고' ? '이미 재고에서 뺀 서류예요' : '이미 재고에 더한 서류예요'}</div><p style="margin:6px 0 0"><b>${esc(d.title || o.title || '')}</b><br><b>${t}</b>에 ${esc((o.by || '').split('@')[0])} 님이 <b>${esc(o.kind || '')}</b>로 저장했어요.</p></div>`;
 }
 async function saveDoc(di) {
   if (!RD.docs[di]) return;
   const x = docUse(di);
   if (!x.use.length) { toast('저장할 칸이 없어요', true); return; }
+  const old = x.kind !== '예정' && seenOld(x.d);
+  if (old && !await confirmBox('⛔ 두 번 넣는 거예요!', `${againHtml(x.d, old)}<p style="font-size:16px">지금 저장하면 <b style="color:#c00">${fmt(x.tot)}켤레를 ${x.kind === '출고' ? '또 빼요' : '또 더해요'}.</b></p><p class="muted">같은 서류가 정말 한 번 더 있는 게 아니면 [취소]를 누르세요.</p>`, x.kind === '출고' ? '그래도 또 빼기' : '그래도 또 더하기', true)) return;
   const warn = x.d.warns.length ? `<div class="warnbox">⚠ 경고 ${x.d.warns.length}개:<br>${x.d.warns.map(esc).join('<br>')}</div>` : '';
   const msg = {예정: ['입고 예정으로 저장', '<b>입고 예정</b>으로 저장해요. 재고 숫자는 아직 안 바뀌어요. 물건이 오면 "입고 예정" 탭에서 입고 처리하세요.', '예정으로 저장'],
                입고: ['바로 입고', '지금 재고에 <b>더해요</b>.', '입고 저장'], 출고: ['출고', '지금 재고에서 <b>빼요</b>.', '출고 저장']}[x.kind];
@@ -2484,7 +2495,7 @@ async function saveDoc(di) {
   if (!RD.docs.length) { $('rd-text').value = ''; RD.imgs = []; drawThumbs(); }
 }
 async function saveAllDocs() {
-  const idx = RD.docs.map((d, i) => i).filter(i => !RD.docs[i].warns.length);
+  const idx = RD.docs.map((d, i) => i).filter(i => !RD.docs[i].warns.length && !seenOld(RD.docs[i]));   // 12/29 이미 넣은 서류는 한 번에 저장에서 늘 뺌
   const xs = idx.map(docUse).filter(x => x.use.length);
   if (!xs.length) return;
   const by = {예정: 0, 입고: 0, 출고: 0}; xs.forEach(x => { by[x.kind] += x.tot; });
