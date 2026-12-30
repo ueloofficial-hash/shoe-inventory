@@ -1634,7 +1634,7 @@ function guessKind(txt) {
   if (/입고\s*(됐|되었|완료|했)|도착|들어왔|들어옴|받았/.test(txt)) return '입고';
   return '예정';
 }
-const TXT_ALIAS = {'502': 'F502', '530': 'DB-530', '422': 'TM-422', 'LB5': 'LB-5'};
+const TXT_ALIAS = {'502': 'F502', '530': 'DB-530', '422': 'TM-422', 'LB5': 'LB-5', '쉴드 보호대': '쉴드 무릎보호대'};   // 12/30 사용자: 쉴드 보호대
 // 12/4 사용자: 색상 같은 말 — 칸이 없을 때만, 딱 하나로 정해질 때만 (429 블랙 = 블랙/화이트 칸, 출고 매칭규칙과 같음)
 const COLOR_ALIAS = {'429': {'블랙': '블랙/화이트'}, '703': {'화이트': '아이보리'}};   // 12/8 사용자: 703 화이트 = 아이보리
 const COLOR_EN = {'블랙': 'BLACK', '화이트': 'WHITE', '네이비': 'NAVY', '그레이': 'GRAY', '베이지': 'BEIGE', '브라운': 'BROWN', '레드': 'RED', '핑크': 'PINK', '블루': 'BLUE', '그린': 'GREEN', '카키': 'KHAKI', '아이보리': 'IVORY', '실버': 'SILVER', '골드': 'GOLD', '와인': 'WINE', '오렌지': 'ORANGE', '옐로우': 'YELLOW', '퍼플': 'PURPLE', '민트': 'MINT', '차콜': 'CHARCOAL'};
@@ -1675,7 +1675,8 @@ function parseText(txt) {
   // 12/8 사용자: 화면에서 바꾼 보이는 이름(예: DB531 → 531)으로도 읽음 — 그 이름의 상품이 따로 없을 때만
   { const vn = (S.cfg && S.cfg['보이는이름']) || {}; S.inv.forEach(p => { const r = p && vn[nmKey(p.name)]; if (r && r.l && findProd(r.l) < 0 && compact(r.l)) names.push({p, ks: [compact(r.l)]}); }); }
   let cur = null, curColor = '';
-  const groups = []; let grp = null;          // "썬코리아 13개" 같은 업체 줄 → 합계 확인
+  const noSize = [];   // 12/30: 사이즈 없는 "이름 / 숫자" 줄 중 못 읽은 것
+  const groups = []; let grp = null;         // "썬코리아 13개" 같은 업체 줄 → 합계 확인
   // 12/4: 영문자 바로 뒤 글자(SL-16 의 L-16)는 사이즈로 안 봄
   const PAIR = /(\d{3}|(?<![A-Za-z])(?:XXL|XL|FREE|S|M|L))\s*(?:[\/:×xX*＊=]|-(?=\s*\d))\s*(\d{1,5})(?!\d)/gi;
   // 12/4 사용자: "101 블랙 245" 처럼 수량 없이 사이즈로 끝나는 줄 = 1개 (상품·색상을 확실히 찾을 때만)
@@ -1693,7 +1694,7 @@ function parseText(txt) {
     const sl = tk.indexOf('/'), A = sl < 0 ? tk : tk.slice(0, sl), B = sl < 0 ? [] : tk.slice(sl + 1);
     const out = [], bad = msg => ({bad: msg});
     if (A.some(t => !/^\d{1,5}$/.test(t))) return bad('"/" 앞에는 숫자만 적어야 해요');
-    if (sl < 0) { if (A.length !== 11) return bad(`숫자가 ${A.length}개예요 (230~280 = 11개여야 해요)`); A.forEach((q, i) => out.push([[...SZ5, ...SZ6][i], +q])); return {out}; }
+    if (sl < 0) { if (A.length === 5) return {bad: '숫자가 5개예요 (5개만 적는 건 230~250 다섯 칸만 있는 색상일 때만 돼요. 아니면 230~280 = 11개)', five: A}; if (A.length !== 11) return bad(`숫자가 ${A.length}개예요 (230~280 = 11개여야 해요)`); A.forEach((q, i) => out.push([[...SZ5, ...SZ6][i], +q])); return {out}; }
     if (A.length !== 5) return bad(`"/" 앞 숫자가 ${A.length}개예요 (230~250 = 5개여야 해요)`);
     A.forEach((q, i) => out.push([SZ5[i], +q]));
     const bareB = B.filter(t => /^\d{1,5}$/.test(t)), pairB = B.filter(t => t.includes('/'));
@@ -1714,8 +1715,13 @@ function parseText(txt) {
     }
     const sr = shortRow(line);
     if (sr) {
+      const own = !!prevLine;   // 12/30: 바로 윗줄이 상품명 줄일 때만 숫자 5개를 읽음 (201-6 같은 이름을 못 읽었을 때 윗상품에 들어가지 않게)
       if (prevLine) { const ph = prevLine.replace(/[,·]/g, ' ').trim(); pickHead(ph, compact(ph)); if (doc.skipped[doc.skipped.length - 1] === prevLine) doc.skipped.pop(); prevLine = ''; }
       if (!cur || cur.unknown) { doc.skipped.push(line + '  ← 바로 위 줄에서 상품명을 못 찾음 (예: "106 블랙")'); continue; }
+      if (sr.five) {   // 12/30 사용자: "8014 블랙" 다음 줄 "4 5 3 2 3" → 그 색상 칸이 딱 230~250 다섯 개일 때만 순서대로 읽음
+        const fc = (cur.colors || []).find(c => c.color === curColor), fs = fc ? (fc.sizes || []).map(s => String(s.size)).sort() : [];
+        if (own && fs.join() === SZ5.join()) { sr.bad = ''; sr.out = sr.five.map((q, i) => [SZ5[i], +q]); }
+      }
       if (sr.bad) { doc.warns.push(`"${norm(cur.name)} ${curColor}" 숫자 줄: ${sr.bad} → 안 넣었어요. 글을 확인해 주세요.`); continue; }
       if (!curColor) { doc.warns.push(`"${norm(cur.name)}" 숫자 줄: 색상을 못 찾았어요 → 안 넣었어요.`); continue; }
       sr.out.filter(([, q]) => q > 0).forEach(([s, q]) => { doc.rows.push({name: norm(cur.name), color: curColor, size: s, qty: q}); if (grp) grp.got += q; });
@@ -1735,7 +1741,22 @@ function parseText(txt) {
         }
         [cur, curColor] = keep;
       }
-      const gm = line.match(/^(.*?\S)\s+(\d{1,5})\s*(?:개|족|켤레)\s*$/);
+      // 12/30 사용자: "쉴드 보호대 / 2" 처럼 사이즈 없이 이름/수량 — 색상·사이즈가 한 칸뿐인 상품만 읽음. 못 읽으면 경고 (날짜 12/30, 2026/12 는 아님)
+      const nq = line.match(/^(.*?[^\s\d\/].*?)\s*\/\s*(\d{1,5})\s*(개|족|켤레)?$/), nd = line.match(/(?<!\d)(\d{1,4})\s*\/\s*(\d{1,2})$/);
+      if (nq && !(nd && +nd[2] >= 1 && +nd[2] <= 31 && ((+nd[1] >= 1 && +nd[1] <= 12) || /^20\d\d$/.test(nd[1])))) {
+        const keep = [cur, curColor], nh = nq[1].replace(/[,·]/g, ' ').trim();
+        pickHead(nh, compact(nh));
+        const cells = cur && !cur.unknown ? (cur.colors || []).flatMap(c => (c.sizes || []).map(s => [c.color, s.size])) : [];
+        if (cells.length === 1 && compact(cells[0][0]) === compact(curColor) && +nq[2] > 0) {
+          prevLine = '';
+          doc.rows.push({name: norm(cur.name), color: cells[0][0], size: String(cells[0][1]), qty: +nq[2]}); if (grp) grp.got += +nq[2];
+          continue;
+        }
+        const why = !cur || cur.unknown ? '상품을 못 찾았어요' : cells.length > 1 ? `"${norm(cur.name)}"은(는) 칸이 여러 개라 색상·사이즈가 있어야 해요` : '색상이나 수량을 확인해 주세요';
+        [cur, curColor] = keep;
+        if (!nq[3]) noSize.push({line, why});   // "신흥 / 13개" 는 아래 업체 줄 합계 확인이 맡음
+      }
+      const gm =line.match(/^(.*?\S)\s+(\d{1,5})\s*(?:개|족|켤레)\s*$/);
       if (gm && doc.title && /^(?:총|합계|전체|수량)/.test(gm[1].trim())) { if (!/수정\s*후/.test(line) && doc.totalSaid == null) doc.totalSaid = +gm[2]; prevLine = ''; continue; }   // 12/18: "총 4개" 는 상품 묶음 아님
       if (gm) { grp = {name: gm[1], want: +gm[2], got: 0}; groups.push(grp); cur = null; curColor = ''; if (!doc.title) doc.title = line.slice(0, 40); prevLine = ''; continue; }
       prevLine = line;
@@ -1750,7 +1771,7 @@ function parseText(txt) {
     }
     let head = line.slice(0, all[0].index).replace(/[,·]/g, ' ').trim();
     // 12/18 사용자: "비스크 블랙" 다음 줄 "260/1 270/1" → 사이즈 줄 앞에 이름이 없으면 바로 윗줄을 상품명으로 읽음
-    if (!head && prevLine) { head = prevLine.replace(/[,·]/g, ' ').trim(); if (doc.skipped[doc.skipped.length - 1] === prevLine) doc.skipped.pop(); }
+    if (!head && prevLine) { if (noSize.length && noSize[noSize.length - 1].line === prevLine) noSize.pop(); head =prevLine.replace(/[,·]/g, ' ').trim(); if (doc.skipped[doc.skipped.length - 1] === prevLine) doc.skipped.pop(); }
     prevLine = '';
     const hc = compact(head);
     pickHead(head, hc);
@@ -1779,6 +1800,7 @@ function parseText(txt) {
     }
   }
   if (!doc.title) doc.title = (lines[0] || '카톡').slice(0, 40);
+  noSize.forEach(x => doc.warns.push(`"${x.line.slice(0, 40)}" 줄은 재고에 안 넣었어요 — ${x.why}. 상품이면 "이름 색상 사이즈/수량"으로 고쳐서 다시 읽어 주세요. (업체 이름·메모면 그냥 두세요)`));
   groups.filter(g => g.got !== g.want).forEach(g => doc.warns.push(`"${g.name}" 줄에는 ${fmt(g.want)}개라고 적혀 있는데, 그 아래를 더하면 ${fmt(g.got)}개예요. 글을 확인해 주세요.`));
   if (fixes.length) (doc.notes = doc.notes || []).push(`수정 표시 ${fixes.length}곳은 뒤 숫자(수정 후)로 읽었어요: ${fixes.join(', ')}`);
   { const fm = txt.match(/수정\s*후\s*(?:총\s*)?([\d,]{1,7})\s*(?:개|족|켤레)/);   // "수량 수정후 총 5개" ↔ 읽은 합계
