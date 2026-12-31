@@ -3816,7 +3816,7 @@ function prList() {   // 찾기 칸은 그대로 두고 표만 다시 그림 (�
     const rs = hit.filter(r => (r.sup || '기타') === s).sort(prCmp);
     return `<div class="card"><div class="row" style="padding:10px 14px"><b>${esc(s)}</b><span class="muted">${rs.length}개</span></div>
       <div class="tbox" style="max-height:none"><table class="t"><tr><th>묶음</th><th>상품</th><th>V6 상품</th><th style="text-align:right">지금 가격</th><th>이전 가격 (옛날 → 최근)</th><th>메모</th><th></th></tr>
-      ${rs.map(r => `<tr><td class="muted">${esc(r.grp || '')}</td><td><b>${esc(r.name)}</b></td><td>${pn(r.link)}</td><td class="num"><b>${fmt(r.price)}</b></td><td class="muted">${prHist(r)}</td><td>${esc(r.memo || '')}</td><td><button class="btn sm" data-pre="${esc(r.id)}">고치기</button></td></tr>`).join('')}
+      ${rs.map(r => `<tr><td class="muted">${esc(r.grp || '')}</td><td><b>${esc(r.name)}</b></td><td>${pn(r.link)}</td><td class="num"${(r.hist || [])[0] && r.hist[0].by ? ` style="background:#c8f0d0" title="V6에서 고친 가격: ${fmt(r.hist[0].p)} → ${fmt(r.price)}원"` : r.ok && Number(r.ok.p) === Number(r.price) ? ' style="background:#d6e9ff" title="명세서와 같은 가격"' : ''}><b>${fmt(r.price)}</b>${r.ok && Number(r.ok.p) === Number(r.price) ? `<div class="muted" style="font-size:11px">✓ ${+String(r.ok.m).slice(5)}월 명세서</div>` : ''}</td><td class="muted">${prHist(r)}</td><td>${esc(r.memo || '')}</td><td><button class="btn sm" data-pre="${esc(r.id)}">고치기</button></td></tr>`).join('')}
       </table></div></div>`;
   }).join('');
   box.innerHTML = groups || '<div class="card pad muted">찾는 가격이 없어요</div>';
