@@ -3529,7 +3529,11 @@ function msPriceOn(r, day) {   // 그날의 단가 (나중에 가격이 바뀌�
 function msCalc(sup, m) {
   const o = (S.ms || {})[sup] || {}, pick = o['고름'] || {}, L = [];
   Object.entries(o['거래'] || {}).forEach(([id, x]) => { if (x && x.m === m) L.push(Object.assign({id, st: 'ok'}, x)); });
-  const log = sup === MS_AUTO ? MS.logs[m] : [];
+  const kk = msKk(sup, m), log = sup === MS_AUTO && !kk ? MS.logs[m] : [];
+  Object.entries(kk || {}).forEach(([id, x]) => {
+    const c = pick[id] || {}, q = c.q !== undefined ? Number(c.q) : Number(x.q) || 0, u = c.u !== undefined ? Number(c.u) : msKkU(sup, x);
+    L.push({id, auto: true, kk: true, to: x.to, day: x.day, kind: x.kind, name: norm(`${x.name} ${x.color || ''}`), q, u, amt: Math.round(q * u), memo: norm(`${x.to === '고객' ? '고객에게 바로' : '우리로'} ${x.sizes || ''}`), st: c.use === false ? 'out' : 'ok', at: x.at});
+  });
   if (Array.isArray(log)) log.forEach(g => {
     const c = pick[g.id] || {}, pr = msPriceOf(sup, g.name), u = c.u !== undefined ? Number(c.u) : pr ? msPriceOn(pr, g.day) : 0;
     const st = c.use === false ? 'out' : c.use === true || (/주문/.test(g.memo) && !/반품|교환|회수|취소|오배송/.test(g.memo)) ? 'ok' : 'ask';
@@ -3537,9 +3541,9 @@ function msCalc(sup, m) {
   });
   L.sort((a, b) => String(a.day).localeCompare(String(b.day)) || (a.at || 0) - (b.at || 0));
   const ok = L.filter(x => x.st === 'ok'), S1 = k => ok.filter(x => x.kind === k).reduce((s, x) => s + (Number(x.amt) || 0), 0);
-  const vatOn = (o['설정'] || {}).vat, buy = S1('매입'), ret = S1('반품'), sub = buy - ret, vat = vatOn ? Math.round(sub * 0.1) : 0, paid = S1('입금');
-  return {L, buy, ret, sub, vat, vatOn, paid, left: sub + vat - paid, pairs: ok.filter(x => x.kind === '매입' && !x.only).reduce((s, x) => s + x.q, 0),
-    ask: L.filter(x => x.st === 'ask').length, miss: ok.filter(x => x.auto && !x.u).length, wait: !Array.isArray(log), err: log === 'err'};
+  const vatOn = (o['설정'] || {}).vat, buy = S1('매입'), ret = S1('반품'), sub = buy - ret, vat = vatOn ? Math.round(sub * 0.1) : 0, paid = S1('입금'), ship = S1('택배');   // 택배비에는 부가세를 안 붙임
+  return {L, buy, ret, sub, vat, vatOn, paid, ship, kk: !!kk, left: sub + vat + ship - paid, pairs: ok.filter(x => x.kind === '매입' && !x.only).reduce((s, x) => s + x.q, 0),
+    ask: L.filter(x => x.st === 'ask').length, miss: ok.filter(x => x.auto && !x.u && x.q).length, wait: !Array.isArray(log), err: log === 'err'};
 }
 /* 화면 (12/31 사용자: 어렵다 → 간단하게): 업체별 줄 돈만 보이고, [적기]는 "610 10" 처럼 글로 한 번에, 나머지는 [자세히] 안에 */
 const msLast = m => { const t = today(); return t.slice(0, 7) === m ? t : `${m}-${pad2(new Date(+m.slice(0, 4), +m.slice(5), 0).getDate())}`; };
@@ -3555,7 +3559,7 @@ function msFind(sup, name) {   // 가격표에서 상품 찾기: 그대로 → �
   return null;
 }
 function msParse(sup, m, txt) {
-  const day = msLast(m), auto = sup === MS_AUTO && Array.isArray(MS.logs[m]) ? MS.logs[m] : [], out = [];
+  const day = msLast(m), auto = msAutoOf(sup, m), out = [];
   String(txt || '').split(/\r?\n/).forEach(raw => {
     let l = norm(raw); if (!l) return;
     const kind = /반품/.test(l) ? '반품' : '매입'; l = norm(l.replace(/반품/g, ' ').replace(/^[\s:·\-]+/, ''));
@@ -3581,11 +3585,114 @@ function msParse(sup, m, txt) {
     if (!u) return err(f ? '가격표에 단가가 0원이에요. "이름 수량 단가원"으로 적어 주세요' : `가격표에 "${name}"이 없어요. 이름을 고치거나 "${name} ${q} 8000원"처럼 단가를 같이 적어 주세요`);
     if (new RegExp('^' + MS_SZ + '$').test(String(q)) && !pr.length) note = `수량이 ${q}개 맞아요? 사이즈를 적은 거 아니에요?`;
     const a = kind === '매입' ? auto.filter(g => compact(g.name) === compact(f ? (f.r.link || f.r.name) : name)).reduce((s, g) => s + g.q, 0) : 0;
-    if (a) note = `이미 입고에서 ${fmt(a)}개가 저절로 들어와 있어요. 그 밖의 것만 적으세요`;
+    if (a) note = `이미 ${msKk(sup, m) ? '카톡' : '입고'}에서 ${fmt(a)}개가 저절로 들어와 있어요. 그 밖의 것만 적으세요`;
     out.push({raw, kind, day, name, q, u, note});
   });
   return out;
 }
+/* 카톡 파일 (12/31 사용자): PC 카톡 '대화 내보내기' txt 를 넣으면 그 달 주문만 읽음. 이름·주소·전화번호와 대화 글은 저장하지 않음
+   '이름/전화번호/주소/품명' 양식 = 업체가 고객에게 바로 보냄(유니스타만 1건 3,500원), 양식이 아닌 것 = 우리에게 옴
+   V6/월정산/{업체}/카톡/{달}/{열쇠} = {day, kind(매입·택배), to, name, color, sizes, q, q0, u(택배만)}. 열쇠는 날짜·시각·품명으로 만들어서 같은 파일을 또 넣어도 두 번 안 셈
+   그린블럭은 카톡이 들어간 달이면 입고 대신 카톡으로만 계산 (둘 다 세면 두 번) */
+const MS_SHIP = {'유니스타': 3500};
+const msKk = (sup, m) => ((((S.ms || {})[sup] || {})['카톡']) || {})[m] || null;
+const msHash = s => { let a = 5381, b = 52711; for (const c of s) { const n = c.codePointAt(0); a = (a * 33 ^ n) >>> 0; b = (b * 31 + n) >>> 0; } return 'k' + a.toString(36) + b.toString(36); };
+const msHide = t => norm(t).replace(/\d[\d\- ]{7,}\d/g, '(번호)').slice(0, 90);
+function msAutoOf(sup, m) {   // 저절로 들어온 것 (카톡이 있으면 카톡, 없으면 그린블럭 입고)
+  const k = msKk(sup, m), key = n => { const r = msPriceOf(sup, n); return compact(r ? (r.link || r.name) : n); };
+  if (k) return Object.values(k).filter(x => x.kind === '매입').map(x => ({name: key(x.name), q: x.q}));
+  return sup === MS_AUTO && Array.isArray(MS.logs[m]) ? MS.logs[m] : [];
+}
+function msTalk(file, txt, m) {   // 카톡 파일 하나 읽기
+  const rows = String(txt).replace(/^\uFEFF/, '').split(/\r?\n/), head = file + ' ' + (rows[0] || '');
+  const sups = MS_SUP.filter(s => compact(head).includes(compact(s))); if (sups.length !== 1) return {file, bad: '어느 업체인지 모르겠어요. 파일 이름에 업체 이름을 하나만 넣어 주세요 (예: 신흥.txt)'};
+  const sup = sups[0], msgs = []; let day = '', cur = null, days = 0;
+  rows.forEach(l => {
+    let x = l.match(/^-{5,}\s*(\d{4})년 (\d{1,2})월 (\d{1,2})일.*-{5,}$/);
+    if (x) { day = `${x[1]}-${pad2(+x[2])}-${pad2(+x[3])}`; days++; cur = null; return; }
+    x = l.match(/^\[(.+?)\] \[((?:오전|오후) \d{1,2}:\d{2})\] ?(.*)$/);
+    if (x) { cur = {day, who: x[1], t: x[2], b: [x[3]]}; msgs.push(cur); } else if (cur) cur.b.push(l);
+  });
+  if (!days) return {file, sup, bad: 'PC 카톡에서 "대화 내보내기"로 저장한 파일이 아니에요'};
+  const isOrd = g => /주문\s*(드릴|드려|드립|부탁|넣|합니다)/.test(g.b[0]), ours = new Set(msgs.filter(isOrd).map(g => g.who));
+  const L = [], N = [], seen = {}, one = `${MS_SZ}\\s*[\\/x×*:]\\s*\\d{1,4}(?!\\d)`, note = (g, t) => N.push({day: g.day, t});
+  const put = (g, x, raw) => { const s = [g.day, g.t, compact(raw), x.to, x.kind].join('|'); seen[s] = (seen[s] || 0) + 1; L.push(Object.assign({key: msHash(s + '|' + seen[s]), day: g.day}, x)); };
+  const read = (g, raw, to, prev) => {   // 상품 줄 하나 → 읽은 상품 이름 (다음 줄 색상용)
+    const l = norm(raw), at = l.search(new RegExp('(?<!\\d)' + one)); if (at < 0) { if (/\d/.test(l)) note(g, `못 읽은 줄: ${msHide(l)}`); return prev; }
+    const nm = norm(l.slice(0, at).replace(/[:\-,]+\s*$/, '')), prs = l.slice(at).match(new RegExp('(?<!\\d)' + one, 'g')), rest = norm(l.slice(at).replace(new RegExp('(?<!\\d)' + one, 'g'), ' ').replace(/[,·]/g, ' '));
+    if (rest && !/^추가\s*(부탁|주문|요)/.test(rest)) { note(g, `안 센 줄: ${msHide(l)}`); return prev; }
+    let f = nm ? msFind(sup, nm) : null, name, color;
+    if (f) { name = f.r.name; color = f.cut; } else if (prev && !/\d/.test(nm) && /^\s{2,}/.test(raw)) { name = prev; color = nm; } else { name = ''; color = ''; }
+    const q = prs.reduce((s, p) => s + Number(p.match(/(\d+)$/)[1]), 0);
+    put(g, {kind: '매입', to, name, raw: nm, color, sizes: prs.map(p => p.replace(/\s/g, '')).join(' '), q, q0: q}, nm + prs.join(' ') + (f ? '' : prev || ''));
+    return name || null;
+  };
+  msgs.filter(g => g.day.slice(0, 7) === m).forEach(g => {
+    const all = g.b.join('\n'), form = /품명\s*[:：]/.test(all);
+    if (form) {
+      let on = false;
+      g.b.forEach(l => {
+        const x = l.match(/^\s*품명\s*[:：]\s*(.*)$/);
+        if (x) { on = true; const n0 = L.length; read(g, x[1], '고객', null); if (L.length === n0 && !/\d/.test(x[1])) note(g, '품명을 못 읽은 주문이 있어요'); if (MS_SHIP[sup]) put(g, {kind: '택배', to: '고객', name: '택배비', color: '', sizes: '', q: 1, q0: 1, u: MS_SHIP[sup]}, '택배비'); return; }
+        if (/^\s*(\d+\.\s*)?(이름|전화번호|주소|배송)/.test(l)) { on = false; return; }
+        if (on && l.trim()) read(g, l, '고객', null);
+      });
+      return;
+    }
+    if (ours.has(g.who) && g.b[0].trim() === '사진') { note(g, '우리가 보낸 사진이 있어요. 사진 주문은 못 읽으니 [적기]로 넣어 주세요'); return; }
+    if (isOrd(g)) { let prev = null; g.b.slice(1).forEach(l => { if (l.trim()) prev = read(g, l, '우리', prev); }); const h = g.b[0].replace(/^.*?주문\s*\S+/, ''); if (new RegExp(one).test(h)) note(g, `안 센 줄: ${msHide(h)}`); return; }
+    if (/(^|\D)(01\d[- ]?\d{3,4}[- ]?\d{4}|050\d-\d)/.test(all)) { if (ours.has(g.who)) note(g, '고객 연락처가 있는 글이 있어요 (수리·교환 같은 것). 신발로 안 셌어요'); return; }
+    if (ours.has(g.who) && /추가/.test(all) && new RegExp(one).test(all) && !/오배송|반품|취소|교환/.test(all)) { g.b.forEach(l => { if (l.trim()) read(g, l, '우리', null); }); return; }
+    if (/설정|체크|통보|입고\s?예정|입고되면/.test(all)) return;   // 판매 화면 품절 이야기 (주문과 상관없음)
+    if (/\d/.test(all) && /품절|오배송|반품|회수|교환|취소|빼\s?주|변경|단종/.test(all) || new RegExp('(?<!\\d)' + one).test(all)) note(g, `${ours.has(g.who) ? '우리' : '대화'}: ${msHide(all)}`);
+  });
+  const had = msKk(sup, m) || {};
+  return {file, sup, L: L.filter(x => !had[x.key]), old: L.filter(x => had[x.key]).length, N};
+}
+const msKkU = (sup, x) => x.kind === '택배' ? x.u : (r => r ? msPriceOn(r, x.day) : 0)(x.name && msPriceOf(sup, x.name));
+function msKkSum() {
+  let bad = 0, n = 0;
+  (MS.kk || []).forEach((k, i) => { if (k.bad) return; let t = 0; k.L.forEach((x, j) => { n++; const u = msKkU(k.sup, x); if (!x.name && x.q) bad++; t += x.q * u; const e = $(`kk-a-${i}-${j}`); if (e) e.textContent = u ? `× ${fmt(u)} = ${fmt(x.q * u)}원` : x.name ? '단가 없음' : ''; }); const e = $(`kk-t-${i}`); if (e) e.textContent = fmt(t) + '원'; });
+  const b = $('kk-save'); if (b) { b.disabled = !n || bad > 0; b.textContent = bad ? `상품을 안 고른 줄 ${bad}개` : n ? '저장' : '새 주문이 없어요'; }
+}
+function msKkBox() {
+  if (!MS.kk) return '';
+  const like = (a, b) => { let i = 0; a = compact(a); b = compact(b); while (i < a.length && a[i] === b[i]) i++; return i; };
+  const d8 = d => `${+d.slice(5, 7)}/${+d.slice(8)}`;
+  return `<div style="border-top:1px solid #eee;padding:12px 14px;background:#f7faff"><b>📁 카톡에서 읽은 ${msKo(MS.m)} 주문</b> <span class="muted">아직 저장 전이에요. 안 온 게 있으면 수량을 줄이세요.</span>
+    ${MS.kk.map((k, i) => k.bad ? `<div class="warnbox" style="margin-top:8px">⚠ <b>${esc(k.file)}</b> — ${esc(k.bad)}</div>` : `<div style="margin-top:12px"><b style="font-size:15px">${k.sup}</b> 새 주문 ${k.L.filter(x => x.kind === '매입').length}줄 <b id="kk-t-${i}"></b>${k.old ? ` <span class="muted">(이미 넣은 ${k.old}줄은 다시 안 세요)</span>` : ''}
+      ${k.N.length ? `<div class="warnbox" style="margin:6px 0"><b>⚠ 읽어 보세요 (금액에 안 들어간 글)</b>${k.N.map(n => `<div>${d8(n.day)} ${esc(n.t)}</div>`).join('')}</div>` : ''}
+      ${k.L.map((x, j) => `<div class="row" style="flex-wrap:wrap;gap:8px;padding:3px 0;align-items:center"><span style="min-width:42px">${d8(x.day)}</span><span class="pill ${x.to === '고객' ? 'warn' : ''}">${x.to === '고객' ? '고객에게 바로' : '우리로'}</span>
+        ${x.raw !== undefined && !x.name0 && (x.pickme = x.pickme || !x.name) ? `<b style="color:var(--bad)">${esc(x.raw)}</b> → <select class="inp" data-kkn="${i}_${j}" style="width:auto"><option value="">어떤 상품이에요?</option>${msItems(k.sup).slice().sort((a, b) => like(b.name, x.raw) - like(a.name, x.raw)).map(r => `<option${r.name === x.name ? ' selected' : ''}>${esc(r.name)}</option>`).join('')}</select>` : `<b>${esc(x.name)}</b> ${esc(x.color)}`}
+        <span class="muted">${esc(x.sizes)}</span><input class="inp" data-kkq="${i}_${j}" inputmode="numeric" value="${x.q}" style="width:58px;text-align:right">${x.kind === '택배' ? '건' : '개'} <span id="kk-a-${i}-${j}"></span></div>`).join('')}</div>`).join('')}
+    <div class="row" style="margin-top:10px;gap:8px"><button class="btn pri" id="kk-save" data-kksave="1">저장</button><button class="btn" data-kkno="1">닫기</button></div></div>`;
+}
+function msGap(m) {   // 그린블럭: 카톡 주문인데 V6 입고에 없는 것 (알림만, 금액·재고는 안 바꿈)
+  const k = msKk(MS_AUTO, m), log = MS.logs[m]; if (!k || !Array.isArray(log)) return [];
+  const D = {}, key = n => { const r = msPriceOf(MS_AUTO, n); return compact(r ? (r.link || r.name) : n); };
+  Object.entries(k).forEach(([id, x]) => { const c = ((((S.ms || {})[MS_AUTO] || {})['고름']) || {})[id] || {}; if (x.kind !== '매입' || x.to !== '우리' || x.day < '2026-12-09' || c.use === false) return; const g = D[x.day] = D[x.day] || {}, n = key(x.name); (g[n] = g[n] || {name: x.name, q: 0}).q += c.q !== undefined ? Number(c.q) : x.q; });
+  return Object.entries(D).sort().map(([d, g]) => {
+    const inn = log.filter(y => { const z = /(\d{1,2})\/(\d{1,2})\s*키엘노엘\s*주문/.exec(y.memo); return z && +z[1] === +d.slice(5, 7) && +z[2] === +d.slice(8); }), md = `${+d.slice(5, 7)}/${+d.slice(8)}`;
+    if (!inn.length) return `${md} 주문 ${fmt(Object.values(g).reduce((s, y) => s + y.q, 0))}켤레가 입고에 없어요`;
+    const t = Object.entries(g).map(([n, y]) => [y.name, y.q, inn.filter(z => compact(z.name) === n).reduce((s, z) => s + z.q, 0)]).filter(z => z[1] !== z[2]);
+    return t.length ? `${md} ${t.map(z => `${z[0]} 주문 ${z[1]} / 입고 ${z[2]}`).join(', ')}` : '';
+  }).filter(Boolean);
+}
+document.addEventListener('change', async e => {
+  const t = e.target;
+  if (t.id === 'kk-file') { const fs = [...t.files], m = MS.m; if (!fs.length) return; try { const R = []; for (const f of fs) R.push(msTalk(f.name, await f.text(), m)); const s = R.filter(x => !x.bad).map(x => x.sup); R.forEach((x, i) => { if (!x.bad && s.indexOf(x.sup) !== R.slice(0, i).filter(y => !y.bad).length) x.bad = '같은 업체 파일이 두 개예요. 하나만 넣어 주세요'; }); MS.kk = R; } catch (x) { console.warn('카톡', x); toast('파일을 못 읽었어요', true); } msDraw(); return; }
+  if (t.dataset.kkn) { const [i, j] = t.dataset.kkn.split('_'); MS.kk[i].L[j].name = t.value; msKkSum(); }
+});
+document.addEventListener('input', e => { const k = e.target.dataset && e.target.dataset.kkq; if (k && MS.kk) { const [i, j] = k.split('_'); MS.kk[i].L[j].q = Number(e.target.value.replace(/[^\d]/g, '')) || 0; msKkSum(); } });
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-kksave],[data-kkno],[data-kkopen]'); if (!b || b.disabled) return;
+  if (b.dataset.kkopen) { $('kk-file').click(); return; }
+  if (b.dataset.kkno) { MS.kk = null; msDraw(); return; }
+  const up = {}, me = {at: Date.now(), by: S.user.email || ''}, m = MS.m; let n = 0;
+  MS.kk.forEach(k => { if (!k.bad) k.L.forEach(x => { n++; up[`${k.sup}/카톡/${m}/${x.key}`] = Object.assign({day: x.day, kind: x.kind, to: x.to, name: x.name || x.raw || '', color: x.color, sizes: x.sizes, q: x.q, q0: x.q0}, x.kind === '택배' ? {u: x.u} : {}, me); }); });
+  b.disabled = true;
+  try { await db.ref(PATH.ms).update(up); MS.kk = null; msDraw(); toast(`카톡 주문 ${n}줄 저장했어요`); } catch (x) { console.warn('카톡', x); toast('저장 못 했어요. 다시 해 주세요', true); b.disabled = false; }
+});
 function msPreview() {
   const box = $('ms-pv'); if (!box) return;
   const L = msParse(MS.sup, MS.m, MS.txt), ok = L.filter(x => !x.bad), bad = L.length - ok.length, tot = ok.reduce((s, x) => s + (x.kind === '반품' ? -1 : 1) * x.q * x.u, 0);
@@ -3604,37 +3711,39 @@ function msDraw() {
   const ta = document.activeElement && document.activeElement.id === 'ms-txt' ? [$('ms-txt').selectionStart, $('ms-txt').selectionEnd] : null;
   const owe = hasPm ? MS_SUP.map(s => [s, msCalc(s, pm)]).filter(([, c]) => !c.wait && c.left) : [];
   box.innerHTML = `<div class="card"><div class="row" style="padding:12px 14px;flex-wrap:wrap;gap:8px"><b style="font-size:16px">🧮 월말 정산</b>
-      <button class="btn sm" data-msm="${pm}"${hasPm ? '' : ' disabled'}>◀</button><b>${msKo(m)}</b><button class="btn sm" data-msm="${msNext(m)}"${m < today().slice(0, 7) ? '' : ' disabled'}>▶</button></div>
+      <button class="btn sm" data-msm="${pm}"${hasPm ? '' : ' disabled'}>◀</button><b>${msKo(m)}</b><button class="btn sm" data-msm="${msNext(m)}"${m < today().slice(0, 7) ? '' : ' disabled'}>▶</button><span style="margin-left:auto"></span><button class="btn pri" data-kkopen="1">📁 카톡 파일 넣기</button><input type="file" id="kk-file" accept=".txt" multiple style="display:none"></div>
+    ${msKkBox()}
     ${owe.length ? `<div class="warnbox" style="margin:0 14px 8px">⚠ <b>${+pm.slice(5)}월에 덜 준 돈</b>이 있어요: ${owe.map(([s, c]) => `${s} ${fmt(c.left)}원`).join(', ')} <button class="btn sm" data-msm="${pm}">${+pm.slice(5)}월 보기</button></div>` : ''}
     ${MS_SUP.map(s => msRow(s, m)).join('')}</div>`;
-  msPreview();
+  msPreview(); msKkSum();
   if (ta && $('ms-txt')) { $('ms-txt').focus(); $('ms-txt').setSelectionRange(ta[0], ta[1]); }
 }
 function msRow(sup, m) {
   const C = msCalc(sup, m), open = MS.sup === sup ? MS.open : '', done = !C.wait && !C.left && C.paid > 0;
   const asks = C.L.filter(x => x.st === 'ask');
-  return `<div style="border-top:1px solid #eee;padding:12px 14px"><div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">
+  return `<div data-mssup="${sup}" style="border-top:1px solid #eee;padding:12px 14px"><div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">
       <b style="min-width:80px;font-size:15px">${sup}</b><b style="font-size:20px;min-width:140px;text-align:right">${C.err ? '못 읽음' : C.wait ? '…' : fmt(C.left) + '원'}</b>
       <span class="muted" style="font-size:12.5px">${done ? '✅ 정산 끝' : C.vatOn ? '부가세 넣은 금액' : C.left ? '부가세 뺀 금액' : ''}</span><span style="margin-left:auto"></span>
       ${C.left > 0 && !C.wait ? `<button class="btn pri" data-mspay="${sup}">입금했어요</button>` : ''}
       <button class="btn" data-mswrite="${sup}">${open === 'write' ? '닫기' : '적기'}</button><button class="btn" data-msmore="${sup}">${open === 'more' ? '닫기' : '자세히'}</button></div>
     ${C.err ? '<div class="warnbox" style="margin-top:8px">⚠ 입고 기록을 못 읽었어요. <button class="btn sm" data-msre="1">다시 읽기</button></div>' : ''}
     ${C.miss ? `<div class="warnbox" style="margin-top:8px">⚠ 단가가 없어서 0원으로 계산된 게 ${C.miss}줄 있어요. [자세히]에서 [단가]를 눌러 넣어 주세요.</div>` : ''}
+    ${sup === MS_AUTO && C.kk && msGap(m).length ? `<div class="muted" style="margin-top:8px;font-size:13px">📦 V6 입고와 다른 것 (아직 안 왔으면 괜찮아요. 금액에는 상관없어요)<br>${msGap(m).map(esc).join('<br>')}</div>` : ''}
     ${asks.map(x => `<div style="margin-top:8px;padding:8px 10px;background:#fff8e6;border-radius:8px">❓ <b>${+x.day.slice(5, 7)}/${+x.day.slice(8)} ${esc(x.name)} ${fmt(x.q)}개</b>, 업체에서 산 거예요? 반품이에요? <span class="muted">(메모: ${esc(String(x.memo || '없음').slice(0, 24))})</span>
       <button class="btn sm pri" data-msuse="${esc(x.id)}">산 거예요</button> <button class="btn sm" data-msout="${esc(x.id)}">반품이에요</button></div>`).join('')}
-    ${open === 'write' ? `<div style="margin-top:10px"><div class="muted" style="font-size:13px;margin-bottom:6px">한 줄에 하나씩 <b>상품 수량</b>만 적으세요. 반품은 앞에 <b>반품</b>, 총액만 알면 <b>1250000원</b>처럼 적으세요.${sup === MS_AUTO ? '<br>V6 입고에 넣은 건 저절로 들어와요. <b>입고에 안 넣은 것만</b> 적으세요.' : ''}</div>
+    ${open === 'write' ? `<div style="margin-top:10px"><div class="muted" style="font-size:13px;margin-bottom:6px">한 줄에 하나씩 <b>상품 수량</b>만 적으세요. 반품은 앞에 <b>반품</b>, 총액만 알면 <b>1250000원</b>처럼 적으세요.${C.kk ? '<br>카톡 파일로 넣은 건 이미 들어 있어요. <b>빠진 것만</b> 적으세요.' : sup === MS_AUTO ? '<br>V6 입고에 넣은 건 저절로 들어와요. <b>입고에 안 넣은 것만</b> 적으세요.' : ''}</div>
       <textarea class="inp" id="ms-txt" rows="6" style="width:100%;font-size:15px" placeholder="${sup === MS_AUTO ? 'SL-10 10&#10;반품 SL-26 1' : '610 10&#10;투명반장 20&#10;반품 610 2'}">${esc(MS.txt || '')}</textarea>
       <div id="ms-pv" style="padding:6px 2px"></div><button class="btn pri" id="ms-save" data-mssave="1" disabled>저장</button></div>` : ''}
     ${open === 'more' ? msMore(sup, C) : ''}</div>`;
 }
 function msMore(sup, C) {
   return `<div style="margin-top:10px"><div class="row" style="flex-wrap:wrap;gap:12px"><span>산 것 <b>${fmt(C.buy)}</b> (${fmt(C.pairs)}켤레)</span><span>반품 <b>−${fmt(C.ret)}</b></span>
-      <label><input type="checkbox" id="ms-vat"${C.vatOn ? ' checked' : ''}> 부가세 10% 더하기 <b>${fmt(C.vat)}</b></label><span>입금 <b>−${fmt(C.paid)}</b></span>
+      <label><input type="checkbox" id="ms-vat"${C.vatOn ? ' checked' : ''}> 부가세 10% 더하기 <b>${fmt(C.vat)}</b></label>${C.ship ? `<span>택배비 <b>${fmt(C.ship)}</b></span>` : ''}<span>입금 <b>−${fmt(C.paid)}</b></span>
       <span style="margin-left:auto"></span><button class="btn sm" data-msre="1">🔄 다시 읽기</button><button class="btn sm" data-msxls="1">⬇ 엑셀</button></div>
     <div class="tbox" style="max-height:360px;margin-top:8px"><table class="t"><tr><th>날짜</th><th>구분</th><th>상품</th><th style="text-align:right">수량</th><th style="text-align:right">단가</th><th style="text-align:right">금액</th><th></th></tr>
-    ${C.L.map(x => `<tr${x.st === 'out' ? ' style="opacity:.45"' : ''}><td>${esc(x.day.slice(5))}</td><td>${x.st === 'ask' ? '<span class="pill warn">물어보는 중</span>' : x.st === 'out' ? '<span class="pill">반품 (안 셈)</span>' : `<span class="pill ${x.kind === '입금' ? 'good' : x.kind === '반품' ? 'bad' : ''}">${x.kind === '매입' ? '산 것' : esc(x.kind)}</span>`}${x.auto ? ' <span class="muted">입고에서</span>' : ''}</td>
-      <td>${esc(x.name || '')}</td><td class="num">${x.kind === '입금' || x.only ? '' : fmt(x.q)}</td><td class="num">${x.kind === '입금' || x.only ? '' : x.u ? fmt(x.u) : '<b style="color:var(--bad)">없음</b>'}</td><td class="num"><b>${x.kind === '매입' ? '' : '−'}${fmt(x.amt)}</b></td>
-      <td style="white-space:nowrap">${x.auto ? `${x.st === 'out' ? `<button class="btn sm" data-msuse="${esc(x.id)}">산 걸로</button> ` : x.st === 'ok' ? `<button class="btn sm" data-msout="${esc(x.id)}">빼기</button> ` : ''}<button class="btn sm" data-msunit="${esc(x.id)}">단가</button>` : `<button class="btn sm" data-msdel="${esc(x.id)}">지우기</button>`}</td></tr>`).join('') || `<tr><td colspan="7" class="muted">${C.wait ? '불러오는 중…' : '아직 없어요'}</td></tr>`}
+    ${C.L.map(x => `<tr${x.st === 'out' ? ' style="opacity:.45"' : ''}><td>${esc(x.day.slice(5))}</td><td>${x.st === 'ask' ? '<span class="pill warn">물어보는 중</span>' : x.st === 'out' ? `<span class="pill">${x.kk ? '뺐어요' : '반품 (안 셈)'}</span>` : `<span class="pill ${x.kind === '입금' ? 'good' : x.kind === '반품' ? 'bad' : ''}">${x.kind === '매입' ? '산 것' : esc(x.kind)}</span>`}${x.auto ? ` <span class="muted">${x.kk ? (x.to === '고객' ? '고객에게 바로' : '우리로') : '입고에서'}</span>` : ''}</td>
+      <td>${esc(x.name || '')}</td><td class="num">${x.kind === '입금' || x.only ? '' : fmt(x.q)}</td><td class="num">${x.kind === '입금' || x.only ? '' : x.u ? fmt(x.u) : '<b style="color:var(--bad)">없음</b>'}</td><td class="num"><b>${x.kind === '매입' || x.kind === '택배' ? '' : '−'}${fmt(x.amt)}</b></td>
+      <td style="white-space:nowrap">${x.auto ? `${x.st === 'out' ? `<button class="btn sm" data-msuse="${esc(x.id)}">${x.kk ? '다시 넣기' : '산 걸로'}</button> ` : x.st === 'ok' ? `<button class="btn sm" data-msout="${esc(x.id)}">빼기</button> ` : ''}<button class="btn sm" data-msunit="${esc(x.id)}">${x.kk ? '고치기' : '단가'}</button>` : `<button class="btn sm" data-msdel="${esc(x.id)}">지우기</button>`}</td></tr>`).join('') || `<tr><td colspan="7" class="muted">${C.wait ? '불러오는 중…' : '아직 없어요'}</td></tr>`}
     </table></div></div>`;
 }
 const msNum = id => Number(String(($(id) || {}).value || '').replace(/[^\d]/g, '')) || 0;
@@ -3644,10 +3753,10 @@ document.addEventListener('change', async e => {
 });
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-msm],[data-mswrite],[data-msmore],[data-msre],[data-msxls],[data-mssave],[data-mspay],[data-msuse],[data-msout],[data-msunit],[data-msdel]'); if (!b || b.disabled) return;
-  const d = b.dataset, m = MS.m, sup = d.mspay || (d.msuse || d.msout ? MS_AUTO : MS.sup), base = `${PATH.ms}/${sup}`, me = {at: Date.now(), by: S.user.email || ''};
+  const d = b.dataset, m = MS.m, sup = d.mspay || (e.target.closest('[data-mssup]') || {dataset: {}}).dataset.mssup || MS.sup, base = `${PATH.ms}/${sup}`, me = {at: Date.now(), by: S.user.email || ''};
   const leave = async () => !norm(MS.txt || '') || await confirmBox('적던 글이 있어요', '<p>저장하지 않은 글이 지워져요.</p>', '지우고 넘어가기', true);
   try {
-    if (d.msm) { if (!await leave()) return; MS.m = d.msm; MS.txt = ''; MS.open = ''; msDraw(); return; }
+    if (d.msm) { if (!await leave()) return; MS.m = d.msm; MS.txt = ''; MS.open = ''; MS.kk = null; msDraw(); return; }
     if (d.mswrite || d.msmore) {
       const s = d.mswrite || d.msmore, k = d.mswrite ? 'write' : 'more', same = MS.sup === s && MS.open === k;
       if (MS.open === 'write' && !await leave()) return;
@@ -3676,6 +3785,11 @@ document.addEventListener('click', async e => {
     if (d.msout) { await db.ref(`${base}/고름/${d.msout}`).update(Object.assign({use: false}, me)); return; }
     if (d.msunit) {
       const x = msCalc(sup, m).L.find(y => y.id === d.msunit); if (!x) return;
+      if (x.kk) {
+        if (!await confirmBox(`고치기 · ${x.day} ${x.name}`, `<div class="field"><label>수량</label><input class="inp" id="mu-q" inputmode="numeric" value="${x.q}"></div><div class="field"><label>단가</label><input class="inp" id="mu-u" inputmode="numeric" value="${x.u || ''}"></div>`, '저장')) return;
+        const v = {}; if (msNum('mu-q') !== x.q) v.q = msNum('mu-q'); if (msNum('mu-u') !== x.u) v.u = msNum('mu-u') || null;
+        if (Object.keys(v).length) await db.ref(`${base}/고름/${x.id}`).update(Object.assign(v, me)); return;
+      }
       if (!await confirmBox(`단가 · ${x.day} ${x.name}`, `<div class="field"><label>이 줄만 바꿔요 (비우면 가격표 단가)</label><input class="inp" id="mu-u" inputmode="numeric" value="${x.u || ''}"></div>`, '저장')) return;
       await db.ref(`${base}/고름/${x.id}`).update(Object.assign({u: msNum('mu-u') || null}, me)); return;
     }
@@ -3688,8 +3802,8 @@ document.addEventListener('click', async e => {
 });
 function msXls() {
   const C = msCalc(MS.sup, MS.m), rows = [[`${MS.sup} ${MS.m} 정산`], ['날짜', '구분', '상품', '수량', '단가', '금액', '메모']]
-    .concat(C.L.filter(x => x.st !== 'out').map(x => [x.day, x.st === 'ask' ? '확인 필요 (안 셈)' : x.kind, x.name || '', x.q || '', x.u || '', x.st === 'ask' ? 0 : x.kind === '매입' ? x.amt : -x.amt, x.memo || '']))
-    .concat([[], ['매입', '', '', C.pairs, '', C.buy], ['반품', '', '', '', '', -C.ret], ['부가세', '', '', '', '', C.vat], ['입금', '', '', '', '', -C.paid], ['줄 돈', '', '', '', '', C.left]]);
+    .concat(C.L.filter(x => x.st !== 'out').map(x => [x.day, x.st === 'ask' ? '확인 필요 (안 셈)' : x.kind, x.name || '', x.q || '', x.u || '', x.st === 'ask' ? 0 : x.kind === '매입' || x.kind === '택배' ? x.amt : -x.amt, x.memo || '']))
+    .concat([[], ['매입', '', '', C.pairs, '', C.buy], ['반품', '', '', '', '', -C.ret], ['부가세', '', '', '', '', C.vat], ['택배비', '', '', '', '', C.ship], ['입금', '', '', '', '', -C.paid], ['줄 돈', '', '', '', '', C.left]]);
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), '정산'); XLSX.writeFile(wb, `월말정산_${MS.sup}_${MS.m}.xlsx`);
 }
 const prCmp = (a, b) =>String(a.name || '').localeCompare(String(b.name || ''), 'ko', {numeric: true}) || (a.order || 0) - (b.order || 0);   // 12/16 사용자: 업체 안에서 상품 이름 오름차순 (숫자는 크기대로 804 < 1000)
