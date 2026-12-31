@@ -3662,20 +3662,63 @@ function msTalk(file, txt, m, sub) {   // 카톡 파일 하나 읽기
 const msKkU = (sup, x) => x.kind === '택배' ? x.u : (r => r ? msPriceOn(r, x.day) : 0)(x.name && msPriceOf(sup, x.name));
 function msKkSum() {
   let bad = 0, n = 0;
-  (MS.kk || []).forEach((k, i) => { if (k.bad) return; let t = 0; k.L.forEach((x, j) => { n++; const u = msKkU(k.sup, x); if (x.del) return; if (!x.name && x.q) bad++; t += x.q * u; const e = $(`kk-a-${i}-${j}`); if (e) e.textContent = u ? `× ${fmt(u)} = ${fmt(x.q * u)}원` : x.name ? '단가 없음' : ''; }); const e = $(`kk-t-${i}`); if (e) e.textContent = fmt(t) + '원'; });
+  (MS.kk || []).forEach((k, i) => { if (k.bad) return; let t = 0, sh = 0; k.L.forEach((x, j) => { n++; const u = msKkU(k.sup, x); if (x.del) return; if (!x.name && x.q) bad++; if (x.kind === '택배') sh += x.q * u; else t += (x.kind === '반품' ? -1 : 1) * x.q * u; const e = $(`kk-a-${i}-${j}`); if (e) e.textContent = u ? `× ${fmt(u)} = ${fmt(x.q * u)}원` : x.name ? '단가 없음' : ''; }); const e = $(`kk-t-${i}`); if (e) { const v = msCalc(k.sup, MS.m).vatOn ? Math.round(t * 0.1) : 0; e.innerHTML = `${fmt(t)}원 <span class="muted">+</span> 부가세 ${v ? fmt(v) + '원' : '없음'}${sh ? ` <span class="muted">+</span> 택배비 ${fmt(sh)}원` : ''} <span class="muted">=</span> <span style="font-size:18px;color:var(--bad)">총 ${fmt(t + v + sh)}원</span>`; } });
+  document.querySelectorAll('#ms-box [data-af]').forEach(w => { w.querySelector('[data-afsum]').innerHTML = msAfSum(w.dataset.af); });
   const b = $('kk-save'); if (b) { b.disabled = !n || bad > 0; b.textContent = bad ? `상품을 안 고른 줄 ${bad}개` : n ? '저장' : '새 주문이 없어요'; }
 }
+/* 직접 추가 (12/31 사용자): 날짜·상품·수량을 골라서 한 줄 추가. 카톡에서 읽은 화면이면 그 목록에, [적기]면 바로 저장. 재고는 안 바꿈 */
+function msAf(sup) { const a = (MS.af = MS.af || {})[sup] = (MS.af || {})[sup] || {day: '', to: '우리', name: '', size: '', q: ''}; if (a.day.slice(0, 7) !== MS.m) a.day = msLast(MS.m); return a; }
+function msAddForm(sup) {
+  const a = msAf(sup), m = MS.m, end = `${m}-${pad2(new Date(+m.slice(0, 4), +m.slice(5), 0).getDate())}`, op = (v, n) => `<option value="${v}"${a.to === v ? ' selected' : ''}>${n}</option>`;
+  return `<div class="row" data-af="${sup}" style="flex-wrap:wrap;gap:6px;padding:8px 0;align-items:center"><b>직접 추가</b>
+    <input class="inp" type="date" data-afk="day" min="${m}-01" max="${end}" value="${a.day}" style="width:150px">
+    <select class="inp" data-afk="to" style="width:auto">${op('우리', '우리가 받음')}${op('고객', '고객에게 바로')}${op('반품', '반품')}</select>
+    <select class="inp" data-afk="name" style="width:auto;max-width:220px"><option value="">상품 고르기</option>${msItems(sup).slice().sort(prCmp).map(r => `<option value="${esc(r.name)}"${r.name === a.name ? ' selected' : ''}>${esc(r.name)} (${fmt(r.price)}원)</option>`).join('')}</select>
+    <input class="inp" data-afk="size" value="${esc(a.size)}" placeholder="색상·사이즈 (없어도 돼요)" style="width:170px">
+    <input class="inp" data-afk="q" inputmode="numeric" value="${esc(a.q)}" placeholder="수량" style="width:64px;text-align:right">
+    <button class="btn pri" data-afadd="${sup}">추가</button> <span class="muted" data-afsum>${msAfSum(sup)}</span></div>`;
+}
+function msKkTot(k) {   // 카톡에서 읽은 화면의 물건값·택배비·총금액
+  let sub = 0, sh = 0; k.L.forEach(x => { if (x.del) return; const a = x.q * msKkU(k.sup, x); if (x.kind === '택배') sh += a; else sub += (x.kind === '반품' ? -1 : 1) * a; });
+  return {sub, sh, tot: sub + sh + (msCalc(k.sup, MS.m).vatOn ? Math.round(sub * 0.1) : 0)};
+}
+function msAfSum(sup) {   // 추가하면 총금액이 얼마에서 얼마로 바뀌는지 (부가세·택배비 포함)
+  const k = (MS.kk || []).find(x => !x.bad && x.sup === sup), C = msCalc(sup, MS.m), now = k ? msKkTot(k).tot : C.left, base = k ? msKkTot(k).sub : C.sub, rest = `지금 총 <b>${fmt(now)}원</b>`;
+  const a = msAf(sup), r = a.name && msPriceOf(sup, a.name), q = Number(String(a.q).replace(/[^\d]/g, '')) || 0; if (!r || !q) return rest;
+  const add = (a.to === '반품' ? -1 : 1) * q * msPriceOn(r, a.day), vat = C.vatOn ? Math.round((base + add) * 0.1) - Math.round(base * 0.1) : 0, sh = a.to === '고객' ? MS_SHIP[sup] || 0 : 0, d = add + vat + sh, sg = n => (n < 0 ? '−' : '+') + fmt(Math.abs(n));
+  return `총 ${fmt(now)}원 → <b style="color:var(--bad)">${fmt(now + d)}원</b> (<b>${sg(d)}원</b>${vat || sh ? `: 물건 ${sg(add)}${vat ? `, 부가세 ${sg(vat)}` : ''}${sh ? `, 택배비 ${sg(sh)}` : ''}` : ''})`;
+}
+const msAfSet = e => { const k = e.target.dataset && e.target.dataset.afk, w = k && e.target.closest('[data-af]'); if (!w) return; const s = w.dataset.af; msAf(s)[k] = e.target.value; w.querySelector('[data-afsum]').innerHTML = msAfSum(s); };
+document.addEventListener('input', msAfSet); document.addEventListener('change', msAfSet);
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-afadd]'); if (!b || b.disabled) return;
+  const sup = b.dataset.afadd, a = msAf(sup), m = MS.m, q = Number(String(a.q).replace(/[^\d]/g, '')) || 0, r = a.name && msPriceOf(sup, a.name), day = a.day, to = a.to, size = norm(a.size);
+  if (day.slice(0, 7) !== m || !r || !q) { toast(!r ? '상품을 골라 주세요' : !q ? '수량을 넣어 주세요' : '날짜를 골라 주세요', true); return; }
+  const kk = (MS.kk || []).find(k => !k.bad && k.sup === sup), kind = to === '반품' ? '반품' : '매입', ship = to === '고객' ? MS_SHIP[sup] || 0 : 0, u = msPriceOn(r, day);
+  const same = msCalc(sup, m).L.filter(x => x.st !== 'out').concat(kk ? kk.L.filter(x => !x.del) : []).some(x => x.day === day && x.kind === kind && x.q === q && (x.name === r.name || String(x.name).startsWith(r.name + ' ')));
+  if (same && !await confirmBox('같은 줄이 이미 있어요', `<p><b>${esc(day.slice(5))} ${esc(r.name)} ${q}개</b>가 이미 있어요. 또 추가하면 <b>두 번 계산돼요.</b></p>`, '그래도 추가', true)) return;
+  if (kk) {
+    const w = to === '고객' ? '고객' : '우리', id = uid(); kk.L.push({key: 'm' + id, day, kind, to: w, name: r.name, color: '', sizes: size, q, q0: q});
+    if (ship) kk.L.push({key: 'm' + id + 's', day, kind: '택배', to: w, name: '택배비', color: '', sizes: '', q: 1, q0: 1, u: ship});
+    kk.L.sort((x, y) => x.day.localeCompare(y.day));
+  } else {
+    const me = {at: Date.now(), by: S.user.email || ''}, id = uid(), up = {[id]: Object.assign({m, day, kind, name: r.name, q, u, amt: q * u, memo: norm(`${to === '고객' ? '고객에게 바로' : ''} ${size}`)}, me)};
+    if (ship) up[id + 's'] = Object.assign({m, day, kind: '택배', name: '택배비', q: 1, u: ship, amt: ship, memo: ''}, me);
+    b.disabled = true; try { await db.ref(`${PATH.ms}/${sup}/거래`).update(up); } catch (x) { console.warn('월정산', x); toast('저장 못 했어요. 다시 해 주세요', true); b.disabled = false; return; }
+  }
+  a.name = a.size = a.q = ''; msDraw(); toast(kk ? `추가했어요 · ${sup} 총 ${fmt(msKkTot(kk).tot)}원` : `${sup} ${+day.slice(5, 7)}/${+day.slice(8)} ${r.name} ${q}개 저장했어요`);
+});
 function msKkBox() {
   if (!MS.kk) return '';
   const like = (a, b) => { let i = 0; a = compact(a); b = compact(b); while (i < a.length && a[i] === b[i]) i++; return i; };
   const d8 = d => `${+d.slice(5, 7)}/${+d.slice(8)}`;
   return `<div style="border-top:1px solid #eee;padding:12px 14px;background:#f7faff"><b>📁 카톡에서 읽은 ${msKo(MS.m)} 주문</b> <span class="muted">아직 저장 전이에요. 안 온 게 있으면 수량을 줄이세요.</span>
-    ${MS.kk.map((k, i) => k.bad ? `<div class="warnbox" style="margin-top:8px">⚠ <b>${esc(k.file)}</b> — ${esc(k.bad)}</div>` : `<div style="margin-top:12px"><b style="font-size:15px">${k.sup}</b> 새 주문 ${k.L.filter(x => x.kind === '매입' && !x.del).length}줄 <b id="kk-t-${i}"></b>${k.fin && k.L.length ? ' <b style="color:var(--bad)">이미 끝낸 달이라 저장해도 금액은 0원이에요</b>' : ''}${k.old ? ` <span class="muted">(이미 넣은 ${k.old}줄은 다시 안 세요)</span>` : ''}
+    ${MS.kk.map((k, i) => k.bad ? `<div class="warnbox" style="margin-top:8px">⚠ <b>${esc(k.file)}</b> — ${esc(k.bad)}</div>` : `<div style="margin-top:12px"><b style="font-size:15px">${k.sup}</b> 새 주문 ${k.L.filter(x => x.kind === '매입' && !x.del).length}줄 <b id="kk-t-${i}"></b> <label class="muted" style="font-size:12.5px"><input type="checkbox" data-kkvat="${k.sup}"${msCalc(k.sup, MS.m).vatOn ? ' checked' : ''}> 부가세 10%</label>${k.fin && k.L.length ? ' <b style="color:var(--bad)">이미 끝낸 달이라 저장해도 금액은 0원이에요</b>' : ''}${k.old ? ` <span class="muted">(이미 넣은 ${k.old}줄은 다시 안 세요)</span>` : ''}
       ${k.N.length ? `<div class="warnbox" style="margin:6px 0"><b>⚠ 읽어 보세요 (금액에 안 들어간 글)</b>${k.N.map((n, a) => `<div>${d8(n.day)} ${esc(n.t)} ${(n.cut || []).map((g, c) => g.done ? '<b>✓ 뺐어요</b>' : `<button class="btn sm" data-kkcut="${i}_${a}_${c}">${esc(g.label)}</button>`).join(' ')}</div>`).join('')}</div>` : ''}
       ${(k.more || []).map(z => `<div style="margin:6px 0">📅 이 파일에 <b>${msKo(z[0])}</b> 주문도 ${z[1]}줄 있어요. <button class="btn sm pri" data-kkm="${z[0]}">${+z[0].slice(5)}월로 읽기</button></div>`).join('')}
-      ${k.L.map((x, j) => x.del ? `<div class="row" style="flex-wrap:wrap;gap:8px;padding:3px 0;align-items:center"><span style="min-width:42px">${d8(x.day)}</span><span class="muted"><s>${esc(x.name || x.raw)} ${esc(x.color)} ${esc(x.sizes)}</s> 삭제함 (안 셈)</span> <button class="btn sm" data-kkdel="${i}_${j}">되살리기</button></div>` : `<div class="row" style="flex-wrap:wrap;gap:8px;padding:3px 0;align-items:center"><span style="min-width:42px">${d8(x.day)}</span><span class="pill ${x.to === '고객' ? 'warn' : ''}">${x.to === '고객' ? '고객에게 바로' : '우리로'}</span>
+      ${k.L.map((x, j) => x.del ? `<div class="row" style="flex-wrap:wrap;gap:8px;padding:3px 0;align-items:center"><span style="min-width:42px">${d8(x.day)}</span><span class="muted"><s>${esc(x.name || x.raw)} ${esc(x.color)} ${esc(x.sizes)}</s> 삭제함 (안 셈)</span> <button class="btn sm" data-kkdel="${i}_${j}">되살리기</button></div>` : `<div class="row" style="flex-wrap:wrap;gap:8px;padding:3px 0;align-items:center"><span style="min-width:42px">${d8(x.day)}</span><span class="pill ${x.kind === '반품' ? 'bad' : x.to === '고객' ? 'warn' : ''}">${x.kind === '반품' ? '반품' : x.to === '고객' ? '고객에게 바로' : '우리로'}</span>
         ${x.raw !== undefined && !x.name0 && (x.pickme = x.pickme || !x.name) ? `<b style="color:var(--bad)">${esc(x.raw)}</b> → <select class="inp" data-kkn="${i}_${j}" style="width:auto"><option value="">어떤 상품이에요?</option>${msItems(k.sup).slice().sort((a, b) => like(b.name, x.raw) - like(a.name, x.raw)).map(r => `<option${r.name === x.name ? ' selected' : ''}>${esc(r.name)}</option>`).join('')}</select>` : `<b>${esc(x.name)}</b> ${esc(x.color)}`}
-        <span class="muted">${esc(x.sizes)}</span><input class="inp" data-kkq="${i}_${j}" inputmode="numeric" value="${x.q}" style="width:58px;text-align:right">${x.kind === '택배' ? '건' : '개'} <span id="kk-a-${i}-${j}"></span> <button class="btn sm" data-kkdel="${i}_${j}">삭제</button></div>`).join('')}</div>`).join('')}
+        <span class="muted">${esc(x.sizes)}</span><input class="inp" data-kkq="${i}_${j}" inputmode="numeric" value="${x.q}" style="width:58px;text-align:right">${x.kind === '택배' ? '건' : '개'} <span id="kk-a-${i}-${j}"></span> <button class="btn sm" data-kkdel="${i}_${j}">삭제</button></div>`).join('')}${msAddForm(k.sup)}</div>`).join('')}
     <div class="row" style="margin-top:10px;gap:8px"><button class="btn pri" id="kk-save" data-kksave="1">저장</button><button class="btn" data-kkno="1">닫기</button></div></div>`;
 }
 function msGap(m) {   // 그린블럭: 카톡 주문인데 V6 입고에 없는 것 (알림만, 금액·재고는 안 바꿈)
@@ -3692,6 +3735,7 @@ function msGap(m) {   // 그린블럭: 카톡 주문인데 V6 입고에 없는 �
 document.addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'kk-file') { const fs = [...t.files]; if (!fs.length) return; try { MS.kkf = []; for (const f of fs) MS.kkf.push([f.name, await f.text()]); msKkRead(); } catch (x) { console.warn('카톡', x); toast('파일을 못 읽었어요', true); } msDraw(); return; }
+  if (t.dataset.kkvat) { try { await db.ref(`${PATH.ms}/${t.dataset.kkvat}/설정/vat`).set(!!t.checked); } catch (x) { toast('저장 못 했어요', true); msDraw(); } return; }
   if (t.dataset.kkn) { const [i, j] = t.dataset.kkn.split('_'); MS.kk[i].L[j].name = t.value; msKkSum(); }
 });
 function msKkRead() {   // 넣은 파일들을 지금 달로 읽기 (달을 바꾸면 다시 읽음)
@@ -3746,7 +3790,7 @@ function msRow(sup, m) {
   const asks = C.fin ? [] : C.L.filter(x => x.st === 'ask');
   return `<div data-mssup="${sup}" style="border-top:1px solid #eee;padding:12px 14px"><div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">
       <b style="min-width:80px;font-size:15px">${sup}</b><b style="font-size:20px;min-width:140px;text-align:right">${C.err ? '못 읽음' : C.wait ? '…' : (C.left < 0 ? `${fmt(-C.left)}원 더 보냄` : fmt(C.left) + '원')}</b>
-      <span class="muted" style="font-size:12.5px">${done ? `✅ 정산 끝 · ${fmt(C.paid)}원 입금` : C.vatOn ? '부가세 넣은 금액' : C.left ? '부가세 뺀 금액' : ''}</span><span style="margin-left:auto"></span>
+      <span class="muted" style="font-size:12.5px">${done ? `✅ 정산 끝 · ${fmt(C.paid)}원 입금` : C.sub || C.ship || C.paid ? `물건 ${fmt(C.sub)} + 부가세 ${C.vatOn ? fmt(C.vat) : '없음'}${C.ship ? ` + 택배비 ${fmt(C.ship)}` : ''}${C.paid ? ` − 입금 ${fmt(C.paid)}` : ''}` : ''}</span><span style="margin-left:auto"></span>
       ${C.left > 0 && !C.wait ? `<button class="btn pri" data-mspay="${sup}">입금했어요</button>` : ''}
       ${!C.fin && !C.wait && C.left <= 0 && C.paid > 0 ? `<button class="btn pri" data-msfin="${sup}">정산 끝내기</button>` : ''}
       ${C.fin ? `<button class="btn" data-msopen="${sup}">다시 열기</button>` : `<button class="btn" data-mswrite="${sup}">${open === 'write' ? '닫기' : '적기'}</button>`}<button class="btn" data-msmore="${sup}">${open === 'more' ? '닫기' : '자세히'}</button>${any ? `<button class="btn" data-mszero="${sup}">초기화</button>` : ''}</div>
@@ -3756,7 +3800,7 @@ function msRow(sup, m) {
     ${sup === MS_AUTO && C.kk && !C.fin && msGap(m).length ? `<div class="muted" style="margin-top:8px;font-size:13px">📦 V6 입고와 다른 것 (아직 안 왔으면 괜찮아요. 금액에는 상관없어요)<br>${msGap(m).map(esc).join('<br>')}</div>` : ''}
     ${asks.map(x => `<div style="margin-top:8px;padding:8px 10px;background:#fff8e6;border-radius:8px">❓ <b>${+x.day.slice(5, 7)}/${+x.day.slice(8)} ${esc(x.name)} ${fmt(x.q)}개</b>, 업체에서 산 거예요? 반품이에요? <span class="muted">(메모: ${esc(String(x.memo || '없음').slice(0, 24))})</span>
       <button class="btn sm pri" data-msuse="${esc(x.id)}">산 거예요</button> <button class="btn sm" data-msout="${esc(x.id)}">반품이에요</button></div>`).join('')}
-    ${open === 'write' ? `<div style="margin-top:10px"><div class="muted" style="font-size:13px;margin-bottom:6px">한 줄에 하나씩 <b>상품 수량</b>만 적으세요. 반품은 앞에 <b>반품</b>, 총액만 알면 <b>1250000원</b>처럼 적으세요.${C.kk ? '<br>카톡 파일로 넣은 건 이미 들어 있어요. <b>빠진 것만</b> 적으세요.' : sup === MS_AUTO ? '<br>V6 입고에 넣은 건 저절로 들어와요. <b>입고에 안 넣은 것만</b> 적으세요.' : ''}</div>
+    ${open === 'write' ? `<div style="margin-top:10px">${msAddForm(sup)}<div class="muted" style="font-size:13px;margin:6px 0">여러 개를 한 번에 적을 때는 여기에 (날짜는 ${+msLast(m).slice(5, 7)}/${+msLast(m).slice(8)}로 들어가요). 한 줄에 하나씩 <b>상품 수량</b>만 적으세요. 반품은 앞에 <b>반품</b>, 총액만 알면 <b>1250000원</b>처럼 적으세요.${C.kk ? '<br>카톡 파일로 넣은 건 이미 들어 있어요. <b>빠진 것만</b> 적으세요.' : sup === MS_AUTO ? '<br>V6 입고에 넣은 건 저절로 들어와요. <b>입고에 안 넣은 것만</b> 적으세요.' : ''}</div>
       <textarea class="inp" id="ms-txt" rows="6" style="width:100%;font-size:15px" placeholder="${sup === MS_AUTO ? 'SL-10 10&#10;반품 SL-26 1' : '610 10&#10;투명반장 20&#10;반품 610 2'}">${esc(MS.txt || '')}</textarea>
       <div id="ms-pv" style="padding:6px 2px"></div><button class="btn pri" id="ms-save" data-mssave="1" disabled>저장</button></div>` : ''}
     ${open === 'more' ? msMore(sup, C) : ''}</div>`;
@@ -3766,8 +3810,8 @@ function msMore(sup, C) {
       <label><input type="checkbox" id="ms-vat"${C.vatOn ? ' checked' : ''}> 부가세 10% 더하기 <b>${fmt(C.vat)}</b></label>${C.ship ? `<span>택배비 <b>${fmt(C.ship)}</b></span>` : ''}<span>입금 <b>−${fmt(C.paid)}</b></span>
       <span style="margin-left:auto"></span><button class="btn sm" data-msre="1">🔄 다시 읽기</button><button class="btn sm" data-msxls="1">⬇ 엑셀</button></div>
     <div class="tbox" style="max-height:360px;margin-top:8px"><table class="t"><tr><th>날짜</th><th>구분</th><th>상품</th><th style="text-align:right">수량</th><th style="text-align:right">단가</th><th style="text-align:right">금액</th><th></th></tr>
-    ${C.L.map(x => `<tr${x.st === 'out' ? ' style="opacity:.45"' : ''}><td>${esc(x.day.slice(5))}</td><td>${x.st === 'ask' ? '<span class="pill warn">물어보는 중</span>' : x.st === 'out' ? `<span class="pill">${x.kk ? '뺐어요' : '반품 (안 셈)'}</span>` : `<span class="pill ${x.kind === '입금' ? 'good' : x.kind === '반품' ? 'bad' : ''}">${x.kind === '매입' ? '산 것' : esc(x.kind)}</span>`}${x.auto ? ` <span class="muted">${x.kk ? (x.to === '고객' ? '고객에게 바로' : '우리로') : '입고에서'}</span>` : ''}</td>
-      <td>${esc(x.name || '')}</td><td class="num">${x.kind === '입금' || x.only ? '' : fmt(x.q)}</td><td class="num">${x.kind === '입금' || x.only ? '' : x.u ? fmt(x.u) : '<b style="color:var(--bad)">없음</b>'}</td><td class="num"><b>${x.kind === '매입' || x.kind === '택배' ? '' : '−'}${fmt(x.amt)}</b></td>
+    ${C.L.map(x => `<tr${x.st === 'out' ? ' style="opacity:.45"' : ''}><td>${esc(x.day.slice(5))}</td><td>${x.st === 'ask' ? '<span class="pill warn">물어보는 중</span>' : x.st === 'out' ? `<span class="pill">${x.kk ? '뺐어요' : '반품 (안 셈)'}</span>` : `<span class="pill ${x.kind === '입금' ? 'good' : x.kind === '반품' ? 'bad' : ''}">${x.kind === '매입' ? '산 것' : esc(x.kind)}</span>`}${x.auto ? ` <span class="muted">${x.kk ? (x.kind === '반품' ? '' : x.to === '고객' ? '고객에게 바로' : '우리로') : '입고에서'}</span>` : ''}</td>
+      <td>${esc(x.name || '')}${!x.auto && x.memo ? ` <span class="muted">${esc(x.memo)}</span>` : ''}</td><td class="num">${x.kind === '입금' || x.only ? '' : fmt(x.q)}</td><td class="num">${x.kind === '입금' || x.only ? '' : x.u ? fmt(x.u) : '<b style="color:var(--bad)">없음</b>'}</td><td class="num"><b>${x.kind === '매입' || x.kind === '택배' ? '' : '−'}${fmt(x.amt)}</b></td>
       <td style="white-space:nowrap">${x.auto ? `${x.st === 'out' ? `<button class="btn sm" data-msuse="${esc(x.id)}">${x.kk ? '다시 넣기' : '산 걸로'}</button> ` : x.st === 'ok' ? `<button class="btn sm" data-msout="${esc(x.id)}">빼기</button> ` : ''}<button class="btn sm" data-msunit="${esc(x.id)}">${x.kk ? '고치기' : '단가'}</button>` : `<button class="btn sm" data-msdel="${esc(x.id)}">지우기</button>`}</td></tr>`).join('') || `<tr><td colspan="7" class="muted">${C.wait ? '불러오는 중…' : '아직 없어요'}</td></tr>`}
     </table></div></div>`;
 }
@@ -3785,7 +3829,7 @@ document.addEventListener('click', async e => {
     if (d.mswrite || d.msmore) {
       const s = d.mswrite || d.msmore, k = d.mswrite ? 'write' : 'more', same = MS.sup === s && MS.open === k;
       if (MS.open === 'write' && !await leave()) return;
-      MS.sup = s; MS.open = same ? '' : k; MS.txt = ''; msDraw(); if (MS.open === 'write') $('ms-txt').focus(); return;
+      MS.sup = s; MS.open = same ? '' : k; MS.txt = ''; msDraw(); if (MS.open === 'write') { const z = document.querySelector('#ms-box [data-af] [data-afk="name"]'); if (z) z.focus(); } return;
     }
     if (d.msre) { await msLoad(m, true); toast('다시 읽었어요'); return; }
     if (d.msxls) { msXls(); return; }
